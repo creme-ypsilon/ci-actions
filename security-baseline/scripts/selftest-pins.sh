@@ -20,6 +20,10 @@
 #     token-scope note names the pa11y and pa11y-ci the lock installs, so a lock that moves either
 #     fails here until that scope is measured again; every osv-scanner.toml ignore says why and
 #     expires within 100 days. Needs node.
+# (R) also under --offline (v1.32.4): the installer's real curl against a local server. A download
+#     that fails once (618, 404, a connection cut halfway) is retried and installs the verified
+#     file; a retry that gets another file is refused; one that always fails stops after 4
+#     attempts and installs nothing; a curl without --retry-all-errors still installs. Needs node.
 # (N) the real release assets (the four binaries; chrome-for-testing's install is a11y-audit's
 #     real-install self-test): each binary's pin installs; the digest of another asset, a version
 #     moved without a digest (nothing downloaded: a curl stub on PATH logs every call, and a
@@ -211,13 +215,9 @@ for t in $(git -C "$root" ls-files -co --exclude-standard -- '*osv-scanner.toml'
 	check "$t: every ignore gives a reason and expires within 100 days${problems:+ ($problems)}" [ -z "$problems" ]
 done
 
-if [ "$offline" = 1 ]; then
-	echo "== $n assertions (offline only)"
-	exit "$fail"
-fi
-
 work="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/selftest-pins.XXXXXX")" || { echo "::error::cannot create a work dir"; exit 1; }
-trap 'rm -rf "$work"' EXIT
+srv=''
+trap '[ -z "$srv" ] || kill "$srv" 2>/dev/null; rm -rf "$work"' EXIT
 
 # inst NAME TOOL [VAR=VALUE...]: run the installer for TOOL with its own INSTALL_DIR
 # ($work/NAME/bin) and RUNNER_TEMP ($work/NAME/tmp); sets $rc and $out, and $bin.
@@ -229,10 +229,98 @@ inst() {
 	out="$(env -u PIN_VERSION -u PIN_SHA256 INSTALL_DIR="$bin" RUNNER_TEMP="$work/$name/tmp" "$@" bash "$installer" "$tool" 2>&1)"
 	rc=$?
 	local a shown=''
-	for a in "$@"; do case "$a" in PATH=*) shown="$shown PATH=<curl stub first>" ;; *) shown="$shown $a" ;; esac; done
+	for a in "$@"; do case "$a" in PATH=*) shown="$shown PATH=<curl stub or wrapper first>" ;; *) shown="$shown $a" ;; esac; done
 	echo "  -- $name: install-pinned.sh $tool$shown → exit $rc"
 	printf '%s\n' "$out" | sed 's/^/     | /'
 }
+
+echo "== (R) a failed download is retried, by the real curl against a local server"
+# The curl first on PATH hands the installer's own arguments to the real curl, with two changes: the
+# release URL becomes the local server's, and http is allowed for it (the last --proto wins). Every
+# retry is the real curl's. OLD_CURL=1 refuses --retry-all-errors as curl before 7.71.0 does.
+mkdir -p "$work/wrap"
+cat >"$work/wrap/curl" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$CURL_ARGS"
+args=()
+for a in "$@"; do
+	if [ "${OLD_CURL:-}" = 1 ] && [ "$a" = --retry-all-errors ]; then
+		echo "curl: option --retry-all-errors: is unknown" >&2
+		exit 2
+	fi
+	case "$a" in https://*) a="$LOCAL_URL" ;; esac
+	args+=("$a")
+done
+exec "$REAL_CURL" "${args[@]}" --noproxy '*' --proto '=http' --proto-redir '=http'
+EOF
+chmod +x "$work/wrap/curl"
+# /<case>/<how>: <how> is the first answer ("always-<code>": every answer), then the asset. "cut" closes
+# the connection halfway through the asset; "wrong" fails once, then serves another file.
+cat >"$work/server.js" <<'EOF'
+const fs = require("fs"), http = require("http");
+const [, , portFile, log, assetFile] = process.argv, asset = fs.readFileSync(assetFile), seen = {};
+const server = http.createServer((req, res) => {
+	fs.appendFileSync(log, req.url + "\n");
+	const first = !seen[req.url], how = req.url.split("/")[2];
+	seen[req.url] = true;
+	if (how === "cut" && first) {
+		res.writeHead(200, { "content-length": asset.length });
+		res.write(asset.subarray(0, asset.length / 2));
+		setTimeout(() => res.socket.destroy(), 100);
+	} else if (how.startsWith("always-") || (first && how !== "cut")) {
+		res.writeHead(Number(how.replace("always-", "")) || 618);
+		res.end("an error page");
+	} else res.end(how === "wrong" ? "another file" : asset);
+});
+server.listen(0, "127.0.0.1", () => {
+	fs.writeFileSync(portFile + ".new", String(server.address().port));
+	fs.renameSync(portFile + ".new", portFile);
+});
+EOF
+awk 'BEGIN { for (i = 0; i < 2000; i++) print "asset line " i }' >"$work/asset"
+asset_sha="$(sha256_of "$work/asset")"
+: >"$work/requests"
+node "$work/server.js" "$work/port" "$work/requests" "$work/asset" &
+srv=$!
+for _ in $(seq 1 100); do [ -s "$work/port" ] && break; sleep 0.1; done
+check "control: the local server is up" [ -s "$work/port" ]
+# retried NAME HOW [VAR=VALUE...]: install hadolint from the local server's /NAME/HOW; sets $requests
+# (how many reached it) and $took (seconds) beside inst's $rc, $out and $bin.
+retried() {
+	local name="$1" how="$2" t0=$SECONDS
+	shift 2
+	inst "$name" hadolint PIN_SHA256="$asset_sha" PATH="$work/wrap:$PATH" REAL_CURL="$(command -v curl)" \
+		CURL_ARGS="$work/$name/args" LOCAL_URL="http://127.0.0.1:$(cat "$work/port" 2>/dev/null)/$name/$how" "$@"
+	took=$((SECONDS - t0))
+	requests="$(grep -cx "/$name/$how" "$work/requests")"
+}
+for how in 618 404 cut; do
+	retried "retry-$how" "$how"
+	check "a download that fails once ($how) is retried and installs the verified file (requests: $requests, want 2)" \
+		eval '[ "$rc" = 0 ] && [ "$requests" = 2 ] && [ "$(sha256_of "$bin/hadolint")" = "$asset_sha" ]'
+done
+check "the installer still limits curl to https, redirects included" \
+	grep -q -- "--proto =https --proto-redir =https .*https://github.com/hadolint/" "$work/retry-618/args"
+check "no retry starts more than 300 s after the first attempt did (--retry-max-time 300)" \
+	grep -q -- "--retry-max-time 300 .*https://github.com/hadolint/" "$work/retry-618/args"
+retried retry-wrong wrong
+check "a retry that gets another file: exit 1, SHA-256 mismatch, nothing installed (requests: $requests, want 2)" \
+	eval '[ "$rc" = 1 ] && [ "$requests" = 2 ] && has "$out" "SHA-256 mismatch" && [ ! -e "$bin/hadolint" ]'
+retried retry-permanent always-618
+check "a download that always fails: exit 1 after 4 attempts, nothing installed (requests: $requests; ${took}s, want under 30)" \
+	eval '[ "$rc" = 1 ] && [ "$requests" = 4 ] && [ "$took" -lt 30 ] && has "$out" "download failed" && has "$out" "Nothing was installed" && [ ! -e "$bin/hadolint" ]'
+retried retry-old-curl 503 OLD_CURL=1
+check "a curl without --retry-all-errors still installs, and still retries a 503 (requests: $requests, want 2)" \
+	eval '[ "$rc" = 0 ] && [ "$requests" = 2 ] && [ "$(sha256_of "$bin/hadolint")" = "$asset_sha" ]'
+check "no installer temp dir outlives a retried run" eval '[ -z "$(find "$work" -path "*/tmp/install-pinned.*" -print -quit)" ]'
+kill "$srv" 2>/dev/null
+wait "$srv" 2>/dev/null
+srv=''
+
+if [ "$offline" = 1 ]; then
+	echo "== $n assertions (offline only)"
+	exit "$fail"
+fi
 
 # Real digests of OTHER assets: well-formed, published, and wrong for what is downloaded.
 gitleaks_8300='79a3ab579b53f71efd634f3aaf7e04a0fa0cf206b7ed434638d1547a2470a66e' # gitleaks_8.30.0_linux_x64.tar.gz

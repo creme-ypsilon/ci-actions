@@ -153,7 +153,14 @@ esac
 
 # -f: an HTTP error fails here instead of saving the error page as the "binary" (the v1.4.2
 # osv-scanner defect); it would fail the digest check anyway, but the message would mislead.
-curl -fsSL --retry 3 --proto '=https' --proto-redir '=https' -o "$tmp/asset" "$url" ||
+# Retries: --retry alone repeats only timeouts and a fixed list of HTTP codes, so one 618 from the
+# release host failed the install (v1.32.4, #34). --retry-all-errors repeats any failed attempt; curl
+# before 7.71.0 exits 2 on it as an unknown option, so it is passed only where curl takes it, and an
+# older curl keeps plain --retry. 4 attempts 2 s apart; no retry starts 300 s after the first attempt
+# did. Each attempt writes the file from the start, and the digest check below still decides.
+retry=(--retry 3 --retry-delay 2 --retry-max-time 300)
+curl --retry-all-errors --version >/dev/null 2>&1 && retry+=(--retry-all-errors)
+curl -fsSL "${retry[@]}" --proto '=https' --proto-redir '=https' -o "$tmp/asset" "$url" ||
 	die "$tool $version: download failed: $url. Nothing was installed."
 got="$(sha256_of "$tmp/asset")"
 [ "$got" = "$want" ] ||
