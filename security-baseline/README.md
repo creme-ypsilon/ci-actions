@@ -83,9 +83,12 @@ keeps those working with zero edits**; the new WARN tiers ride along automatical
 ## Pinned tools — checked before they are installed (v1.21.0)
 
 Every third-party tool the gate runs is checked against a SHA-256 before it is installed, by
-`scripts/install-pinned.sh`. A mismatch, a missing digest, a malformed input or a failed download
-fails that install step with `::error title=<tool> install::…`, before the scan runs. There is no
-report-mode path around it: a binary that does not hash to its pin is never run. Until v1.21.0 the
+`scripts/install-pinned.sh`. A release download that fails in any way is tried up to 4 times, 2 s
+apart (v1.32.4; no retry starts more than 300 s after the first attempt did). Before that, only
+timeouts and the HTTP codes curl's `--retry` lists were retried, and a curl older than 7.71.0, which
+has no `--retry-all-errors`, still retries only those. A mismatch is never retried. A mismatch, a
+missing digest, a malformed input or a download that keeps failing fails that install step with
+`::error title=<tool> install::…`, before the scan runs. There is no report-mode path around it: a binary that does not hash to its pin is never run. Until v1.21.0 the
 release binaries were pinned by release TAG only (`curl | tar`, trufflehog's without `-f`) and
 semgrep was whatever `pip install semgrep` resolved on the day, so a replaced release asset or a
 compromised maintainer account ran on every caller's runner.
@@ -1030,7 +1033,11 @@ fleet shipped it twice: a CF7 proxy gate, then a second plugin's namespace gate.
   empty (so a moved version never borrows the pinned digest), the lock pins every package `==`
   with hashes and allows wheels only, and no `action.yml` or workflow downloads a release,
   pip-installs, pipes `curl` into a shell or `tar`, or npm-installs a package at anything but an
-  exact version. Against the real assets: each pin installs an ELF executable (never the archive
+  exact version. Also offline (v1.32.4), the real `curl` against a local server: a download that
+  fails once (618, 404, a connection cut halfway) is retried and installs, a retry that gets another
+  file is refused, one that always fails stops after 4 attempts, and a `curl` without
+  `--retry-all-errors` still installs.
+  Against the real assets: each pin installs an ELF executable (never the archive
   it came in); the digest of another asset, a version moved without a digest (nothing downloaded,
   as a logging `curl` stub proves, behind a control), a malformed digest or version, a release
   that does not exist and an unknown tool each exit 1 with their own message and install nothing,
