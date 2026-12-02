@@ -9,3 +9,6 @@ node_modules/
 
 # Playwright MCP output (page snapshots, console logs, screenshots): can hold production data
 .playwright-mcp/
+
+# Client-identifier plaintext denylist: hashed at load, never committed (.github/scripts/scan-identifiers.py)
+.identifier-denylist.local

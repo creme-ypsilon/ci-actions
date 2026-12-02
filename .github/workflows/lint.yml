@@ -53,6 +53,13 @@ name: lint
 # its pragma: .github/scripts/lint-var-pipe.mjs). grep -q exits at its first match with printf still
 # writing, so under pipefail a LARGE value reads as no match: 141, or 1 and "write error: Broken
 # pipe" on the runners, which ignore SIGPIPE. The small fixtures of a green run never race.
+#
+# identifiers (2026-12-02): no client, client domain, host or team member named in this PUBLIC repo,
+# in the tree or in the messages of the commits being pushed (.github/scripts/scan-identifiers.py; its
+# docstring has the hashing, the baseline and the exit codes). The denylist is SHA-256 digests only, so
+# the list is not itself the leak. Exit 2 (no denylist, unreadable input, a crash) fails the job too:
+# a scan that could not look is never a pass. Hits that predate it sit in .identifier-baseline, which
+# may only shrink.
 
 on:
   push:
@@ -103,3 +110,35 @@ jobs:
         run: node .github/scripts/lint-var-pipe.selftest.mjs
       - name: No variable printed into a reader that stops early (grep -q/-m/-l/-L, head)
         run: node .github/scripts/lint-var-pipe.mjs
+
+  identifiers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # the whole history, so the pushed range's commit messages are readable
+          fetch-depth: 0
+      # As in entrypoint-output: prove the scanner can fail before trusting its pass.
+      - name: Scanner self-test (spellings, staged, commit messages, baseline, fail-closed)
+        run: python3 .github/scripts/scan-identifiers.selftest.py
+      - name: No client identifier in the tracked tree
+        run: python3 .github/scripts/scan-identifiers.py
+      - name: No client identifier in the pushed commits' messages
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          case "$EVENT" in
+            pull_request) range="$PR_BASE..$PR_HEAD" ;;
+            push)
+              if [ -z "$BEFORE" ] || [ "$BEFORE" = 0000000000000000000000000000000000000000 ]; then
+                range="origin/main..$GITHUB_SHA"   # a new branch: what main does not already hold
+              else
+                range="$BEFORE..$GITHUB_SHA"
+              fi ;;
+            *) echo "no pushed range on a $EVENT run; the tree scan above covers it"; exit 0 ;;
+          esac
+          python3 .github/scripts/scan-identifiers.py --log "$range"

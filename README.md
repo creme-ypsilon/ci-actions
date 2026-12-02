@@ -1707,6 +1707,27 @@ pipe and never through a here-string; the small fixtures of a green run never ra
 pipe at all passes on its own `⚪ 0 printf/echo pipes to read` line, while in this repo's own tree
 that count fails closed. Repo-internal: changing it needs no version bump and no `v1` tag move.
 
+## Repo hygiene — no client identifier in this public repo
+
+This repository is public, so a client name, client domain, host name or team member's name that
+lands here is published on push. `lint.yml`'s `identifiers` job runs
+`.github/scripts/scan-identifiers.py` over every tracked file and over the messages of the commits
+being pushed; `.githooks/pre-commit` (staged blobs) and `.githooks/commit-msg` do the same before a
+commit exists. Install the hooks once per clone:
+`cp .githooks/pre-commit .githooks/commit-msg "$(git rev-parse --git-common-dir)/hooks/"`.
+
+- **The list is digests only.** `.identifier-denylist.sha256` holds a salted SHA-256 of each 1- or
+  2-word term, never the term. Add one with
+  `python3 .github/scripts/scan-identifiers.py --hash 'Term' >> .identifier-denylist.sha256`, then
+  re-sort the file. Plaintext lives only in the gitignored `.identifier-denylist.local`. A guess can
+  still be tested against the public file: the hashing hides which names are listed, not whether a
+  given guess is.
+- **Fail-closed.** No denylist, a malformed entry, an unknown flag, an unreadable file or a crash exit 2
+  and fail the job. A hit prints the file, the line and a digest prefix, never the matched term.
+- **Known debt, shrink-only.** Hits that predate the scan are in `.identifier-baseline` as
+  `sha256(path NUL line)`. Editing such a line makes it a new hit; a line that is gone fails the run
+  until `--prune-baseline` drops it. Never `--write-baseline` to turn a red run green.
+
 ## `linkcheck` — full-site broken-link / image / outbound crawl
 
 Curl-based (not lychee — lychee 0.24.2 hard-panics on CF/Kinsta edges that

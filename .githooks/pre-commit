@@ -1,0 +1,7 @@
+#!/bin/sh
+# Install: cp .githooks/pre-commit .githooks/commit-msg "$(git rev-parse --git-common-dir)/hooks/"
+# (one copy serves every worktree: it runs the scanner of the checkout being committed in).
+top=$(git rev-parse --show-toplevel) || exit 1
+s="$top/.github/scripts/scan-identifiers.py"
+[ -f "$s" ] || exit 0   # a branch cut before the scan existed
+exec python3 "$s" --staged

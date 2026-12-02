@@ -1,0 +1,6 @@
+#!/bin/sh
+# Install: see .githooks/pre-commit. Refuses a commit message that names a client (ci-actions is public).
+top=$(git rev-parse --show-toplevel) || exit 1
+s="$top/.github/scripts/scan-identifiers.py"
+[ -f "$s" ] || exit 0   # a branch cut before the scan existed
+exec python3 "$s" --commit-msg "$1"
