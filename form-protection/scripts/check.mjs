@@ -192,18 +192,26 @@ function finish(code) {
   // ---- per-page: widget + sitekey checks, collect probe surfaces ----
   note('### Pages');
   const surfaces = [];
+  // A page that did not load is a WARN and is skipped, its reason (`HTTP 403`, `fetch failed`) counted
+  // here. Some pages skipped: the rest were tested. EVERY page skipped: no sitekey was graded and no
+  // endpoint probed, and until v1.32.5 that run printed PASS — so it is the CRITICAL no-pages-tested,
+  // naming the reasons, as no-urls-resolved is above.
+  const unread = new Map();
+  const skip = (why) => { unread.set(why, (unread.get(why) || 0) + 1); warn++; };
+  let tested = 0;
   for (const url of urls) {
     const r = await fetchPage(url);
-    if (r.error) { note(`- ⚠️ ${safe(url)} — fetch failed (${safe(r.error, 120)}) — infra issue, not a content defect (not counted as critical)`); warn++; continue; }
+    if (r.error) { note(`- ⚠️ ${safe(url)} — fetch failed (${safe(r.error, 120)}) — infra issue, not a content defect (not counted as critical)`); skip('fetch failed'); continue; }
     // WAF/auth challenge or transient origin error: infra-WARN, never a content verdict.
     if ([401, 403, 408, 425, 429].includes(r.status) || (r.status >= 500 && r.status < 600)) {
       note(`- ⚠️ ${safe(url)} — origin returned HTTP ${r.status} (WAF/bot-challenge or transient origin error) — set \`verify-token\` if WAF-fronted; infra-WARN, not critical`);
-      warn++; continue;
+      skip(`HTTP ${r.status}`); continue;
     }
     if (!(r.status >= 200 && r.status < 300)) {
       note(`- ⚠️ ${safe(url)} — HTTP ${r.status} (page missing?) — nothing to check here; fix the wired URL`);
-      warn++; continue;
+      skip(`HTTP ${r.status}`); continue;
     }
+    tested++;
     const { findings, surfaces: pageSurfaces, gatedForms } = analyzeForms({ requestUrl: url, html: r.body, endpointMap: ENDPOINT_MAP, extraTestKeys: EXTRA_TEST_KEYS });
     tally(findings, url);
     surfaces.push(...pageSurfaces);
@@ -211,6 +219,10 @@ function finish(code) {
     note(`- ${icon} [${safe(url)}](${safe(url)})  \`HTTP ${r.status}\` · ${gatedForms} gated form(s)${pageSurfaces.length > gatedForms ? ` · ${pageSurfaces.length} endpoints` : ''}`);
     if (findings.filter((x) => x.sev !== SEV.OK).length) renderFindings(findings, '  ');
     else if (pageSurfaces.length) note(`  - ✅ ${pageSurfaces.map((s) => `${safe(s.form, 60)} → ${safe(s.endpoint, 100)}`).join(' · ')}`);
+  }
+  if (!tested) {
+    note(`- ❌ **no pages tested** — not one page loaded (${[...unread].map(([why, n]) => `${why} ×${n}`).join(', ')}), so no sitekey was graded and no endpoint probed: a PASS would prove nothing. Set \`verify-token\` if the site is WAF-fronted, or fix the wired URLs.`);
+    tally([{ id: 'no-pages-tested', sev: SEV.CRIT }], '');
   }
 
   // ---- submit probes: dedupe endpoints across pages, POST twice each ----

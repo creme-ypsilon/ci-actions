@@ -320,10 +320,18 @@ console.log('\n# check.mjs end to end — the job log carries the report; CRITIC
     if (req.url === '/wp-json/good') return send(200, 'application/json', JSON.stringify([GOOD_WC_PRODUCT]));
     if (req.url === '/wp-json/broken') return send(200, 'application/json', JSON.stringify(broken));
     if (req.url === '/wp-json/html') return send(200, 'text/html', 'x\n::echo::on\n::error::pwned-body');
+    // Endpoints the origin refuses: a WAF/auth challenge, a rate limit, a 5xx.
+    const refused = { '/wp-json/refused-403': 403, '/wp-json/refused-403-again': 403, '/wp-json/refused-429': 429, '/wp-json/refused-503': 503 }[req.url];
+    if (refused) return send(refused, 'text/html', '<html><body>refused</body></html>');
     return send(404, 'application/json', '{"code":"rest_no_route"}');
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const BASE = `http://127.0.0.1:${server.address().port}`;
+  // A port nothing listens on: the fetch fails (connection refused), retried once as any network error is.
+  const gone = createServer();
+  await new Promise((r) => gone.listen(0, '127.0.0.1', r));
+  const DEAD = `http://127.0.0.1:${gone.address().port}`;
+  await new Promise((r) => gone.close(r));
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'contract-e2e-'));
   const summaryPath = path.join(tmp, 'summary.md');
   const manifest = path.join(tmp, 'contract.json');
@@ -410,6 +418,33 @@ console.log('\n# check.mjs end to end — the job log carries the report; CRITIC
     const g = await run({ ENDPOINTS: '{}', GITHUB_ACTIONS: 'true', FAIL_ON_CRITICAL: 'false' });
     check('an empty endpoints map: report-only exit 0, annotated as ::warning', g.status === 0
       && JSON.stringify(commands(g.stdout)) === JSON.stringify(['::warning title=contract-check no-endpoints-resolved::no-endpoints-resolved']), `${why(g)} ${JSON.stringify(commands(g.stdout))}`);
+
+    // (F) Endpoints that did not answer (v1.32.5). Every one refused or unreachable: no contract was
+    // checked, yet until v1.32.5 the run printed "PASS — every consumed payload still satisfies its
+    // contract" and exited 0 under fail-on-critical. Now the CRITICAL no-endpoints-tested, naming each
+    // status. Some: a WARN each, the rest tested, and the PASS line says how many did not answer. A
+    // missing route is not skipped: it is tested, as http-2xx.
+    const ALL = JSON.stringify({ products: `${BASE}/wp-json/refused-403`, cart: `${BASE}/wp-json/refused-429`, menu: `${BASE}/wp-json/refused-403-again`, catalog: `${BASE}/wp-json/refused-503`, gone: `${DEAD}/wp-json/x` });
+    const all = await run({ ENDPOINTS: ALL, GITHUB_STEP_SUMMARY: summaryPath, GITHUB_ACTIONS: 'true', FAIL_ON_CRITICAL: 'true' });
+    check('every endpoint refused or unreachable, enforcing: BLOCKED (exit 1), the verdict says nothing was tested', all.status === 1
+      && all.summary.includes('\nBLOCKED — gate tested nothing: not one endpoint answered.') && !all.summary.includes('PASS —') && !all.summary.includes('payload changed'), why(all));
+    check('…the CRITICAL names every status seen, counted, in the order met',
+      all.summary.includes('- ❌ **no endpoints tested** — not one endpoint answered (HTTP 403 ×2, HTTP 429 ×1, HTTP 503 ×1, fetch failed ×1), so no contract was checked'), why(all));
+    check('…each endpoint keeps its own ⚠️ line: 5 warnings, 1 critical', all.summary.includes('**critical: 1 · warnings: 5 · info: 0**'), why(all));
+    check('…annotated as the one CRITICAL it counts', JSON.stringify(commands(all.stdout)) === JSON.stringify(['::error title=contract-check no-endpoints-tested::no-endpoints-tested']), JSON.stringify(commands(all.stdout)));
+    const allReport = await run({ ENDPOINTS: ALL, GITHUB_ACTIONS: 'true', FAIL_ON_CRITICAL: 'false' });
+    check('…report-only: exit 0, would BLOCK, annotated as ::warning', allReport.status === 0 && allReport.stdout.includes('report-only — gate tested nothing; would BLOCK under `fail-on-critical: true`.')
+      && JSON.stringify(commands(allReport.stdout)) === JSON.stringify(['::warning title=contract-check no-endpoints-tested::no-endpoints-tested']), why(allReport));
+    const some = await run({ ENDPOINTS: JSON.stringify({ products: `${BASE}/wp-json/refused-403`, catalog: `${BASE}/wp-json/good`, gone: `${DEAD}/wp-json/x` }), FAIL_ON_CRITICAL: 'true' });
+    check('some endpoints refused or unreachable, enforcing: PASS (exit 0), a ⚠️ each, the PASS line counts the two that did not answer', some.status === 0
+      && some.stdout.includes('**critical: 0 · warnings: 2 · info: 0**') && some.stdout.includes('\nPASS — every payload that answered still satisfies its contract; 2 endpoint(s) did not answer (⚠️ above).')
+      && some.stdout.includes(`[${BASE}/wp-json/good]`) && !some.stdout.includes('no endpoints tested'), why(some));
+    const missing = await run({ ENDPOINTS: JSON.stringify({ products: `${BASE}/wp-json/refused-403`, gone: `${BASE}/wp-json/no-such-route` }), FAIL_ON_CRITICAL: 'true' });
+    check('a refused endpoint and a missing route: the route is tested (http-2xx CRITICAL), so not no-endpoints-tested', missing.status === 1
+      && missing.stdout.includes('`http-2xx`') && !missing.stdout.includes('no endpoints tested') && missing.stdout.includes('BLOCKED — 1 critical contract break(s).'), why(missing));
+    const none = await run({ ENDPOINTS: JSON.stringify({ catalog: `${BASE}/wp-json/good` }), FAIL_ON_CRITICAL: 'true' });
+    check('no endpoint refused: PASS (exit 0), no warning, the full PASS line', none.status === 0 && none.stdout.includes('**critical: 0 · warnings: 0 · info: 0**')
+      && none.stdout.includes('\nPASS — every consumed payload still satisfies its contract.') && !none.stdout.includes('no endpoints tested'), why(none));
   } finally {
     server.close();
     fs.rmSync(tmp, { recursive: true, force: true });

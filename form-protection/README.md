@@ -9,6 +9,8 @@ and asserts the protection is REAL on both ends:
 |---|---|---|
 | `sitekey-real` | **CRITICAL** | `data-sitekey` missing/empty or a known **test/placeholder key** (Turnstile `1x`/`2x`/`3x` force-keys + the `0x000…0` placeholder, reCAPTCHA `6LeIxAcT…` universal test pair, hCaptcha `10000000-ffff-…` test keys; extend via `test-sitekeys`). A test key passes every client — the widget is decorative. |
 | `server-rejects` | **CRITICAL** | the resolved submit endpoint **accepts** (2xx) a tokenless POST or a junk-token POST — the server never calls siteverify (skip-verify). With `expect=` set, a reject **without** the bot-gate's signature is also CRITICAL: the reject came from field validation, so the gate never fired. |
+| `no-pages-tested` | **CRITICAL** | not one wired page loaded — each answered 401/403/408/425/429, a 5xx or another non-2xx, or its fetch failed — so no sitekey was graded and no endpoint probed. The line names each status, counted (`HTTP 403 ×2, fetch failed ×1`). Until v1.32.5 this run printed PASS and exited 0, even under `fail-on-critical`. When only **some** pages fail to load, each stays a WARN (below) and the rest are tested. |
+| page not loaded | WARN | one page answered 401/403/408/425/429 or a 5xx (a WAF challenge or a transient origin error: set `verify-token` if the site is WAF-fronted), another non-2xx (a moved or missing page: fix the wired URL), or its fetch failed. That page is skipped. |
 | `endpoint-unknown` | WARN | widget form with no `<form action>` and no `form-endpoints` match — probe skipped, add a mapping. Also a matching entry whose endpoint is not a URL (the finding names it). |
 | `no-gated-form` | WARN | a wired page has no widget form and no map match — widget removed / selector drift / wrong URL. |
 | `probe-inconclusive` | WARN | endpoint answered 3xx (PRG ambiguity) or 5xx — verification unconfirmed. |
@@ -92,7 +94,8 @@ Since **v1.18.0** the report is in three places, so "why did it block?" never ne
   at `gh api repos/<owner>/<repo>/check-runs/<job-id>/annotations`. A report-only run
   (`fail-on-critical: false`) annotates at `::warning` instead. GitHub keeps 10 per step; past that,
   one log line counts the rest (the report lists every finding either way). A WARN or INFO finding
-  is never annotated. A sitemap/URL list that resolves to nothing annotates as `no-urls-resolved`.
+  is never annotated. A sitemap/URL list that resolves to nothing annotates as `no-urls-resolved`,
+  and a run where not one page loaded as `no-pages-tested` (since v1.32.5).
 - **Step summary** — the same report, rendered. GitHub drops a summary over 1 MiB, so since
   v1.29.6 one over 900,000 bytes keeps the head, every heading, the totals and the verdict, and as
   many whole rows as fit, worst first (❌, ⚠️, ℹ️, ✅; a row with no icon ranks with ✅), each with
@@ -138,6 +141,15 @@ gives it — the case that crashes an `appendFileSync('/dev/stdout')` fallback o
 annotates as `::warning`; an unwritable summary still reaches the log under the caller's exit
 setting; and the early exits that run before the first `await` do not crash. 24 targeted mutants
 each turn it red.
+
+**Pages that did not load (v1.32.5).** End to end: six pages that each fail to load a different way
+(two 403s, a 429, a 503, a 404, a port nothing listens on) BLOCK under `fail-on-critical` with the one
+CRITICAL `no-pages-tested`, its line counting each status in the order met, every page still its own
+⚠️, and one `::error` (`::warning` in report mode); a 403 and a dead host beside a page that loads
+PASS with a ⚠️ each, the loaded page's endpoint still probed; a run where every page loads has no
+warning. On the v1.32.4 `check.mjs` the five all-refused assertions go red (it printed PASS, exit 0);
+a mutant that fires on a partial failure turns the some-refused case red, and one that always fires
+turns 18 red.
 
 The several-entries fixtures (v1.23.0) include an e2e whose second entry reaches its bot gate only
 with the form's hidden routing field. The v1.22.0 engine turns 13 of their assertions red, and so

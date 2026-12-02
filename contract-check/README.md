@@ -23,7 +23,7 @@ clean caller can ratchet individual checks up.
 
 | Tier | Behaviour | Checks |
 |---|---|---|
-| **T0 — CRITICAL** | blocks when `fail-on-critical: true` | `http-2xx` (endpoint resolves to 2xx — a WAF 403/429/5xx/timeout is downgraded to infra-WARN, not a block), `json-parse` (body is valid JSON), `required-present` (a declared `required` field is missing/null, **or** a `requiredNullable` field's key is absent), `required-type` (a declared required field changed JS type), `invariant-price` (a declared money field present but ≤ 0 / non-numeric), `invariant-vat` (inc-VAT < ex-VAT when both present), `invariant-currency` (a price present but no currency field), `invariant-slug` (a slug/permalink field present but empty), `invariant-encoding` (a string field carries a double-encoded entity, e.g. `&amp;amp;` / `&amp;#039;`) |
+| **T0 — CRITICAL** | blocks when `fail-on-critical: true` | `http-2xx` (endpoint resolves to 2xx — a WAF 403/429/5xx/timeout is downgraded to infra-WARN, not a block), `no-endpoints-tested` (v1.32.5: not one endpoint answered — each 401/403/408/425/429 or a 5xx, or its fetch failed — so no contract was checked; the line names each status, counted, and the verdict says the gate tested nothing. Until v1.32.5 that run printed "PASS — every consumed payload still satisfies its contract". Only **some** endpoints refused stays an infra-WARN each, and the PASS line then counts the ones that did not answer), `json-parse` (body is valid JSON), `required-present` (a declared `required` field is missing/null, **or** a `requiredNullable` field's key is absent), `required-type` (a declared required field changed JS type), `invariant-price` (a declared money field present but ≤ 0 / non-numeric), `invariant-vat` (inc-VAT < ex-VAT when both present), `invariant-currency` (a price present but no currency field), `invariant-slug` (a slug/permalink field present but empty), `invariant-encoding` (a string field carries a double-encoded entity, e.g. `&amp;amp;` / `&amp;#039;`) |
 | **T1 — promotable WARN** | reports; a caller may elevate to CRITICAL via `critical-checks` | `invariant-declared` (an invariant referenced a field absent from the payload), `optional-null` (a declared optional field came back null), `unexpected-field` (a top-level field appeared that the contract didn't declare), `array-empty` (an endpoint declared `nonEmpty` returned `[]`) |
 
 The number↔string flip is treated as a **serialization convention, not a break — only on money
@@ -186,9 +186,9 @@ Since **v1.18.0** the report is in three places, so "why did it block?" never ne
   ANNOTATIONS; the API has them at `gh api repos/<owner>/<repo>/check-runs/<job-id>/annotations`. A
   report-only run (`fail-on-critical: false`) annotates at `::warning` instead. GitHub keeps 10 per
   step; past that, one log line counts the rest (the report lists every finding either way). A WARN
-  or INFO finding is never annotated. The two CRITICALs that are not about an endpoint annotate as
-  `config-error` (at the manifest, or the endpoints input, that failed to load) and
-  `no-endpoints-resolved`.
+  or INFO finding is never annotated. The three CRITICALs that are not about one endpoint annotate as
+  `config-error` (at the manifest, or the endpoints input, that failed to load),
+  `no-endpoints-resolved` and `no-endpoints-tested` (since v1.32.5).
 - **Step summary** — unchanged: the same report, rendered.
 
 Payload text never reaches the start of a log line, where the runner would read it as a workflow
@@ -218,6 +218,16 @@ line, a local run printing once with no commands (stdout a socket, as node's chi
 it — the case that crashes an `appendFileSync('/dev/stdout')` fallback on Linux), report-only
 annotating as `::warning`, an unwritable summary still reaching the log under the caller's exit
 setting, and the config-error / empty-map / no-input exits. 24 targeted mutants each turn it red.
+
+**Endpoints that did not answer (v1.32.5).** End to end: five endpoints that each fail to answer (two
+403s, a 429, a 503, a port nothing listens on) BLOCK under `fail-on-critical` with the one CRITICAL
+`no-endpoints-tested`, its line counting each status in the order met, the verdict `BLOCKED — gate
+tested nothing` (never "a consumed payload changed"), and one `::error` (`::warning` in report mode);
+a 403 and a dead host beside a good endpoint PASS with a ⚠️ each and a PASS line counting the two
+that did not answer; a 403 beside a missing route blocks on the route's `http-2xx`, not on
+`no-endpoints-tested`; a run where every endpoint answers keeps the full PASS line. On the v1.32.4
+`check.mjs` six of them go red (it printed the full PASS line, exit 0); mutants that fire on a partial
+failure, always fire, or keep the old PASS line each turn it red.
 
 ## Implementation
 

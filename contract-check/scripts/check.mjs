@@ -171,19 +171,27 @@ function finish(code) {
   });
 
   note('### Endpoints');
+  // An endpoint that did not answer is a WARN and is skipped, its reason (`HTTP 403`, `fetch failed`)
+  // counted here. Some skipped: the rest were tested. EVERY endpoint skipped: no contract was checked,
+  // and until v1.32.5 that run printed "PASS — every consumed payload still satisfies its contract" —
+  // so it is the CRITICAL no-endpoints-tested, naming the reasons, as no-endpoints-resolved is above.
+  const unread = new Map();
+  const skip = (why) => { unread.set(why, (unread.get(why) || 0) + 1); warn++; };
+  let tested = 0;
   for (const ep of list) {
     const r = await fetchJson(ep.url);
     if (r && r.error) {
       // a network/timeout error is infra, not a contract defect — downgrade to WARN so a
       // transient blip can't newly-block an enforcing caller (mirrors seo-aeo).
       note(`- ⚠️ **${safe(ep.name)}** — fetch failed (${safe(r.error, 120)}) — infra issue, not a contract defect (not counted as critical)`);
-      warn++; continue;
+      skip('fetch failed'); continue;
     }
     // WAF/auth challenge OR a transient server error: infra-WARN, never a contract break.
     if ([401, 403, 408, 425, 429].includes(r.status) || (r.status >= 500 && r.status < 600)) {
       note(`- ⚠️ **${safe(ep.name)}** — origin returned HTTP ${r.status} (WAF/bot-challenge or transient origin error) — set \`verify-token\` if WAF-fronted; infra-WARN, not critical`);
-      warn++; continue;
+      skip(`HTTP ${r.status}`); continue;
     }
+    tested++;
     const res = analyzePayload({ name: ep.name, url: ep.url, status: r.status, json: r.json, parseError: r.parseError, contract: ep.contract });
     res.findings = res.findings.map(elevate);
     tally(res.findings, ep.name && ep.name !== ep.url ? `${ep.name} (${ep.url})` : ep.url);
@@ -200,13 +208,18 @@ function finish(code) {
       note(`  - ✅ ${reqN} required field(s) present & typed${nullableN ? ` (${nullableN} nullable)` : ''} · money/encoding invariants hold`);
     }
   }
+  if (!tested) {
+    note(`- ❌ **no endpoints tested** — not one endpoint answered (${[...unread].map(([why, n]) => `${why} ×${n}`).join(', ')}), so no contract was checked: a PASS would prove nothing. Set \`verify-token\` if the API is WAF-fronted.`);
+    tally([{ id: 'no-endpoints-tested', sev: SEV.CRIT }], '');
+  }
 
   // ---- verdict ----
+  // With nothing tested, no-endpoints-tested is the one critical, and no payload changed: the verdict says so.
   note('');
   note(`**critical: ${crit} · warnings: ${warn} · info: ${info}**`);
-  if (crit > 0 && FAIL_ON_CRITICAL) { note(`BLOCKED — ${crit} critical contract break(s). A consumed payload changed shape/price/encoding. Fix the ❌ items above.`); finish(1); }
-  if (crit > 0) note(`report-only — ${crit} critical contract break(s) would BLOCK under \`fail-on-critical: true\`.`);
-  else note('PASS — every consumed payload still satisfies its contract.');
+  if (crit > 0 && FAIL_ON_CRITICAL) { note(tested ? `BLOCKED — ${crit} critical contract break(s). A consumed payload changed shape/price/encoding. Fix the ❌ items above.` : 'BLOCKED — gate tested nothing: not one endpoint answered.'); finish(1); }
+  if (crit > 0) note(tested ? `report-only — ${crit} critical contract break(s) would BLOCK under \`fail-on-critical: true\`.` : 'report-only — gate tested nothing; would BLOCK under `fail-on-critical: true`.');
+  else note(tested < list.length ? `PASS — every payload that answered still satisfies its contract; ${list.length - tested} endpoint(s) did not answer (⚠️ above).` : 'PASS — every consumed payload still satisfies its contract.');
   finish(0);
 })().catch((e) => {
   note(`- ❌ contract-check crashed: ${safe(String(e && e.stack || e), 400)}`);

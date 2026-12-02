@@ -315,9 +315,12 @@ const PAGES = {
   // a test key carrying a planted workflow command: sitekey-real quotes the raw key, newline included
   '/page-hostile.html': '<html><body><form action="/api/reject"><div class="cf-turnstile" data-sitekey="1x00000000000000000000AA&#10;::error title=forged::pwned-key"></div></form></body></html>',
 };
+// Pages the origin refuses: a WAF/auth challenge, a rate limit, a 5xx (any other path is a 404).
+const REFUSED = { '/refused-403/': 403, '/refused-403-again/': 403, '/refused-429/': 429, '/refused-503/': 503 };
 const ORIGINS_SEEN = [];
 const server = createServer((req, res) => {
   if (req.method === 'GET' && PAGES[req.url]) { res.writeHead(200, { 'content-type': 'text/html' }); res.end(PAGES[req.url]); return; }
+  if (req.method === 'GET' && REFUSED[req.url]) { res.writeHead(REFUSED[req.url], { 'content-type': 'text/html' }); res.end('<html><body>refused</body></html>'); return; }
   if (req.method === 'POST' && req.url === '/api/reject') { res.writeHead(403, { 'content-type': 'application/json' }); res.end('{"ok":false,"error":"turnstile_failed"}'); return; }
   if (req.method === 'POST' && req.url === '/api/accept') { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"ok":true}'); return; }
   if (req.method === 'POST' && req.url === '/api/wrong-layer') { res.writeHead(400, { 'content-type': 'application/json' }); res.end('{"error":"missing_fields"}'); return; }
@@ -458,6 +461,38 @@ function runCli(extraEnv, script = fileURLToPath(new URL('./check.mjs', import.m
   const r = await runCli({ URLS: `${BASE}/page-skipverify.html`, FAIL_ON_CRITICAL: 'true', SUBMIT_PROBE: 'false' });
   check('e2e submit-probe off: exit 0 (server never probed)', r.code === 0, r.stderr);
   check('e2e submit-probe off: summary flags probes off', r.summary.includes('server-side verification NOT asserted'), r.summary);
+}
+
+// ---------------------------------------------------------------------------
+console.log('\n# pages that did not load (v1.32.5): every one → CRITICAL no-pages-tested; some → a WARN each; none → PASS');
+{
+  // Until v1.32.5 a run whose every page was refused or unreachable graded no sitekey and probed no
+  // endpoint, and still printed PASS and exited 0 under fail-on-critical.
+  // A port nothing listens on: the fetch fails (connection refused), retried once as any network error is.
+  const gone = createServer();
+  await new Promise((r) => gone.listen(0, '127.0.0.1', r));
+  const DEAD = `http://127.0.0.1:${gone.address().port}`;
+  await new Promise((r) => gone.close(r));
+  const commands = (text) => text.split('\n').filter((l) => /^\s*::/.test(l) || l.includes('##['));
+  const why = (r) => `exit ${r.code}, stderr ${JSON.stringify(r.stderr.split('\n').find((l) => l.trim()) || '')}, summary tail ${JSON.stringify(r.summary.slice(-300))}`;
+  // Every skip branch: two WAF refusals, a rate limit, a 5xx, a missing page, a dead host.
+  const ALL = `${BASE}/refused-403/ ${BASE}/refused-429/ ${BASE}/refused-403-again/ ${BASE}/refused-503/ ${BASE}/page-missing.html ${DEAD}/contact/`;
+  const all = await runCli({ URLS: ALL, GITHUB_ACTIONS: 'true', FAIL_ON_CRITICAL: 'true' });
+  check('every page refused or unreachable, enforcing: BLOCKED (exit 1), not PASS', all.code === 1 && all.summary.includes('\nBLOCKED — 1 critical check(s) failed.') && !all.summary.includes('PASS — no critical issues'), why(all));
+  check('…the CRITICAL names every status seen, counted, in the order met',
+    all.summary.includes('- ❌ **no pages tested** — not one page loaded (HTTP 403 ×2, HTTP 429 ×1, HTTP 503 ×1, HTTP 404 ×1, fetch failed ×1), so no sitekey was graded and no endpoint probed'), why(all));
+  check('…each page keeps its own ⚠️ line: 6 warnings, 1 critical', all.summary.includes('**critical: 1 · warnings: 6 · info: 0**'), why(all));
+  check('…annotated as the one CRITICAL it counts', JSON.stringify(commands(all.stdout)) === JSON.stringify(['::error title=form-protection no-pages-tested::no-pages-tested']), JSON.stringify(commands(all.stdout)));
+  const allReport = await runCli({ URLS: ALL, GITHUB_ACTIONS: 'true', FAIL_ON_CRITICAL: 'false' });
+  check('…report-only: exit 0, would BLOCK, annotated as ::warning', allReport.code === 0 && allReport.summary.includes('report-only — 1 critical check(s) would BLOCK')
+    && JSON.stringify(commands(allReport.stdout)) === JSON.stringify(['::warning title=form-protection no-pages-tested::no-pages-tested']), why(allReport));
+  const some = await runCli({ URLS: `${BASE}/refused-403/ ${BASE}/page-good.html ${DEAD}/contact/`, FAIL_ON_CRITICAL: 'true' });
+  check('some pages refused or unreachable, enforcing: PASS (exit 0), a ⚠️ each, no no-pages-tested', some.code === 0 && some.summary.includes('PASS — no critical issues')
+    && some.summary.includes('**critical: 0 · warnings: 2 · info: 0**') && !some.summary.includes('no pages tested'), why(some));
+  check('…the page that loaded is still tested end to end (its endpoint probed, hard reject)', some.summary.includes('hard reject'), why(some));
+  const none = await runCli({ URLS: `${BASE}/page-good.html`, FAIL_ON_CRITICAL: 'true' });
+  check('no page refused: PASS (exit 0), no warning, no no-pages-tested', none.code === 0 && none.summary.includes('PASS — no critical issues')
+    && none.summary.includes('**critical: 0 · warnings: 0 · info: 0**') && !none.summary.includes('no pages tested'), why(none));
 }
 
 // ---------------------------------------------------------------------------

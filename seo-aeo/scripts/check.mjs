@@ -226,16 +226,22 @@ function finish(code) {
   // ---- per-page ----
   note('### Pages');
   const pages = [];
+  // A page that did not load is a WARN and is skipped, its reason (`HTTP 403`, `fetch failed`) counted
+  // here. Some pages skipped: the rest were tested. EVERY page skipped: no page check ran, and no site
+  // check either (they run per origin of a page that loaded); until v1.32.5 that run printed PASS — so
+  // it is the CRITICAL no-pages-tested, naming the reasons, as no-urls-resolved is above.
+  const unread = new Map();
+  const skip = (why) => { unread.set(why, (unread.get(why) || 0) + 1); warn++; };
   for (const url of urls) {
     const r = await fetchPage(url);
-    if (r.error) { note(`- ⚠️ ${safe(url)} — fetch failed (${safe(r.error, 120)}) — infra issue, not a content defect (not counted as critical)`); warn++; continue; }
+    if (r.error) { note(`- ⚠️ ${safe(url)} — fetch failed (${safe(r.error, 120)}) — infra issue, not a content defect (not counted as critical)`); skip('fetch failed'); continue; }
     // WAF/auth challenge OR a transient server-side error: never a CONTENT defect — downgrade
     // to infra-WARN so a 5xx/timeout blip can't newly-block an enforcing caller (the old
     // `curl -fsSL` gate swallowed every non-2xx as a soft WARN; match that). Genuine content
     // 404/410 still falls through to analyzePage → http-200 CRITICAL.
     if ([401, 403, 408, 425, 429].includes(r.status) || (r.status >= 500 && r.status < 600)) {
       note(`- ⚠️ ${safe(url)} — origin returned HTTP ${r.status} (WAF/bot-challenge or transient origin error) — set \`verify-token\` if WAF-fronted; infra-WARN, not critical`);
-      warn++; continue;
+      skip(`HTTP ${r.status}`); continue;
     }
     const res = analyzePage({ requestUrl: url, finalUrl: r.finalUrl, status: r.status, headers: r.headers, html: r.body });
     res.findings = res.findings.map(elevate);
@@ -246,6 +252,10 @@ function finish(code) {
     note(`- ${head}`);
     if (fails.length) renderFindings(res.findings, '  ');
     else note(`  - ✅ title (${res.titleLen}) · ${res.h1Count} h1 · canonical · indexable`);
+  }
+  if (!pages.length) {
+    note(`- ❌ **no pages tested** — not one page loaded (${[...unread].map(([why, n]) => `${why} ×${n}`).join(', ')}), so no page or site check ran: a PASS would prove nothing. Set \`verify-token\` if the site is WAF-fronted.`);
+    tally([{ id: 'no-pages-tested', sev: SEV.CRIT }], '');
   }
 
   // ---- site-level (per distinct origin) ----

@@ -511,10 +511,18 @@ console.log('\n# check.mjs end to end — the job log carries the report; CRITIC
     if (req.url === '/' && /GPTBot/.test(req.headers['user-agent'] || '')) { res.writeHead(403); res.end('no'); return; }
     if (req.url === '/hostile/') { res.writeHead(200, { 'content-type': 'text/html' }); res.end(HOSTILE); return; }
     if (req.url === '/empty-sitemap.xml') { res.writeHead(200, { 'content-type': 'application/xml' }); res.end('<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"></urlset>'); return; }
+    // Pages the origin refuses: a WAF/auth challenge, a rate limit, a 5xx.
+    const refused = { '/refused-403/': 403, '/refused-403-again/': 403, '/refused-429/': 429, '/refused-503/': 503 }[req.url];
+    if (refused) { res.writeHead(refused, { 'content-type': 'text/html' }); res.end('<html><body>refused</body></html>'); return; }
     res.writeHead(404, { 'content-type': 'text/html' }); res.end('<html><head><title>404</title></head><body><h1>Not found</h1></body></html>');
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const BASE = `http://127.0.0.1:${server.address().port}`;
+  // A port nothing listens on: the fetch fails (connection refused), retried once as any network error is.
+  const gone = createServer();
+  await new Promise((r) => gone.listen(0, '127.0.0.1', r));
+  const DEAD = `http://127.0.0.1:${gone.address().port}`;
+  await new Promise((r) => gone.close(r));
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'seo-e2e-'));
   const summaryPath = path.join(tmp, 'summary.md');
   // MUST be async (spawn, not spawnSync): the fixture server lives in THIS process. The env is built
@@ -608,6 +616,30 @@ console.log('\n# check.mjs end to end — the job log carries the report; CRITIC
     const g = await run({ SITEMAP_URL: `${BASE}/empty-sitemap.xml`, GITHUB_ACTIONS: 'true', FAIL_ON_CRITICAL: 'false' });
     check('an empty sitemap: report-only exit 0, annotated at the sitemap as ::warning', g.status === 0
       && JSON.stringify(commands(g.stdout)) === JSON.stringify([`::warning title=seo-aeo no-urls-resolved::no-urls-resolved at ${BASE}/empty-sitemap.xml`]), JSON.stringify(commands(g.stdout)));
+
+    // (E2) Pages that did not load (v1.32.5). Every one refused or unreachable: no page check ran, and no
+    // site check either (they run per origin of a page that loaded), yet until v1.32.5 the run printed
+    // PASS and exited 0 under fail-on-critical. Now the CRITICAL no-pages-tested, naming each status.
+    // Some: a WARN each, the rest tested. A missing page is not skipped here: it is tested, as http-200.
+    const ALL = `${BASE}/refused-403/ ${BASE}/refused-429/ ${BASE}/refused-403-again/ ${BASE}/refused-503/ ${DEAD}/x/`;
+    const all = await run({ URLS: ALL, GITHUB_STEP_SUMMARY: summaryPath, GITHUB_ACTIONS: 'true', FAIL_ON_CRITICAL: 'true' });
+    check('every page refused or unreachable, enforcing: BLOCKED (exit 1), not PASS', all.status === 1 && all.summary.includes('\nBLOCKED — 1 critical check(s) failed.') && !all.summary.includes('PASS — no critical issues'), why(all));
+    check('…the CRITICAL names every status seen, counted, in the order met',
+      all.summary.includes('- ❌ **no pages tested** — not one page loaded (HTTP 403 ×2, HTTP 429 ×1, HTTP 503 ×1, fetch failed ×1), so no page or site check ran'), why(all));
+    check('…each page keeps its own ⚠️ line, and no site check ran: 5 warnings, 1 critical', all.summary.includes('**critical: 1 · warnings: 5 · info: 0**') && !all.summary.includes('robots.txt'), why(all));
+    check('…annotated as the one CRITICAL it counts', JSON.stringify(commands(all.stdout)) === JSON.stringify(['::error title=seo-aeo no-pages-tested::no-pages-tested']), JSON.stringify(commands(all.stdout)));
+    const allReport = await run({ URLS: ALL, GITHUB_ACTIONS: 'true', FAIL_ON_CRITICAL: 'false' });
+    check('…report-only: exit 0, would BLOCK, annotated as ::warning', allReport.status === 0 && allReport.stdout.includes('report-only — 1 critical check(s) would BLOCK')
+      && JSON.stringify(commands(allReport.stdout)) === JSON.stringify(['::warning title=seo-aeo no-pages-tested::no-pages-tested']), why(allReport));
+    const some = await run({ URLS: `${BASE}/refused-403/ ${BASE}/ok/ ${DEAD}/x/`, FAIL_ON_CRITICAL: 'true' });
+    check('some pages refused or unreachable, enforcing: PASS (exit 0), a ⚠️ each, the loaded page tested', some.status === 0 && some.stdout.includes('PASS — no critical issues')
+      && some.stdout.includes(`⚠️ ${BASE}/refused-403/ — origin returned HTTP 403`) && some.stdout.includes(`⚠️ ${DEAD}/x/ — fetch failed`)
+      && some.stdout.includes(`[${BASE}/ok/]`) && !some.stdout.includes('no pages tested'), why(some));
+    const missing = await run({ URLS: `${BASE}/refused-403/ ${BASE}/gone/`, FAIL_ON_CRITICAL: 'true' });
+    check('a refused page and a missing one: the missing page is tested (http-200 CRITICAL), so not no-pages-tested', missing.status === 1 && missing.stdout.includes('`http-200`') && !missing.stdout.includes('no pages tested'), why(missing));
+    const none = await run({ URLS: `${BASE}/ok/`, FAIL_ON_CRITICAL: 'true' });
+    check('no page refused: PASS (exit 0), no page skipped, no no-pages-tested', none.status === 0 && none.stdout.includes('PASS — no critical issues')
+      && !none.stdout.includes('origin returned HTTP') && !none.stdout.includes('fetch failed') && !none.stdout.includes('no pages tested'), why(none));
 
     // (F) external-webfont through the real action path: a clean page with one Google Fonts link is a
     // WARN by default (exit 0, no annotation) and BLOCKS only when this caller promotes the check.

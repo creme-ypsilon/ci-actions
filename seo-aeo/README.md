@@ -15,7 +15,7 @@ everything else reports without ever blocking, and a clean caller can opt indivi
 
 | Tier | Behaviour | Checks |
 |---|---|---|
-| **T0 — CRITICAL** | blocks when `fail-on-critical: true` | `http-200` (page resolves to a real 2xx — a WAF 403/429/timeout is downgraded to infra-WARN, not a block), `title-present`, `h1-present` |
+| **T0 — CRITICAL** | blocks when `fail-on-critical: true` | `http-200` (page resolves to a real 2xx — a WAF 403/429/timeout is downgraded to infra-WARN, not a block), `title-present`, `h1-present`, and `no-pages-tested` (v1.32.5): not one page loaded — each answered 401/403/408/425/429 or a 5xx, or its fetch failed — so no page check ran and no site check either (they run per origin of a page that loaded); the line names each status, counted. Until v1.32.5 that run printed PASS. Only **some** pages refused stays an infra-WARN each. |
 | **T1 — promotable WARN** | reports; a caller may elevate any of these to CRITICAL via `critical-checks` | `noindex`, `single-h1`, `canonical-present`, `canonical-valid`, `meta-description`, `html-lang`, `viewport`, `jsonld-valid`, `og-core`, `robots-txt`, `sitemap`, `robots-sitemap-directive`, `redirect-consistency`, `external-webfont`, and the agent-readiness four (v1.29.0): `agent-markdown`, `agent-skills-index`, `agent-ard`, `agent-content-signal` |
 | **T1 — access and answers** (v1.30.0) | as above | `search-engine-blocked`, `ai-crawler-allowlist` (its answer-bot and user-fetcher WARN; the training-bot INFO stays a policy choice), `llms-txt`, `jsonld-type`, `entity-sameas`, `ai-ua-blocked`, `sitemap-lastmod`, `sitemap-url-status`, `duplicate-title`, `duplicate-meta`, `hreflang-reciprocity`, `canonical-resolve` |
 | **T2 — advisory WARN/INFO** | reports only, never promotable | length bounds, `charset`, `mixed-content`, `hreflang`, `jsonld-fields`/`jsonld-present` (Microdata/RDFa-aware), `entity-sameas`, `twitter-card`, `img-alt`, duplicate title/meta, `search-engine-blocked`, `ai-crawler-allowlist`, `search-verification`, `llms-txt`/`llms-structure`, `trailing-slash`, `soft-404`, `semantic-landmark`, `heading-hierarchy`, freshness, `jsonld-retired`, and agent readiness: `entity-fields`, `homepage-type-breadth`, `sitemap-lastmod`, `agent-link-headers`, `agent-webmcp`, `agent-markdown-404`, `agent-llms-guidance`, `agent-trust-pages` |
@@ -132,8 +132,9 @@ Since **v1.18.0** the report is in three places, so "why did it block?" never ne
   ANNOTATIONS; the API has them at `gh api repos/<owner>/<repo>/check-runs/<job-id>/annotations`. A
   report-only run (`fail-on-critical: false`) annotates at `::warning` instead. GitHub keeps 10 per
   step; past that, one log line counts the rest (the report lists every finding either way). A WARN or
-  INFO finding is never annotated. A sitemap/URL list that resolves to nothing is the one CRITICAL
-  without a check id; it annotates as `no-urls-resolved` (at the sitemap, when one was given).
+  INFO finding is never annotated. Two CRITICALs are about no page: a sitemap/URL list that resolves
+  to nothing annotates as `no-urls-resolved` (at the sitemap, when one was given), and a run where not
+  one page loaded as `no-pages-tested` (since v1.32.5).
 - **Step summary** — the same report, rendered. GitHub drops a summary over 1 MiB, so since
   v1.29.6 one over 900,000 bytes keeps the head, every heading, the totals and the verdict, and as
   many whole rows as fit, worst first (❌, ⚠️, ℹ️, ✅), each with its page or origin line, then
@@ -233,6 +234,15 @@ an adopting site is all ✅ with the four promoted, a broken one blocks on exact
 catalog reported as could-not-look), a site that adopted nothing never blocks, and the verify token
 never leaves the checked host. 49 targeted mutants of that layer each turn it red. It runs in CI
 (`.github/workflows/seo-aeo-selftest.yml`).
+
+**Pages that did not load (v1.32.5).** End to end: five pages that each fail to load (two 403s, a
+429, a 503, a port nothing listens on) BLOCK under `fail-on-critical` with the one CRITICAL
+`no-pages-tested`, its line counting each status in the order met, every page still its own ⚠️, no
+site check run, and one `::error` (`::warning` in report mode); a 403 and a dead host beside a page
+that loads PASS with a ⚠️ each; a 403 beside a 404 blocks on the 404's `http-200`, not on
+`no-pages-tested` (a missing page is tested here); a run where every page loads skips none. On the
+v1.32.4 `check.mjs` the five all-refused assertions go red (it printed PASS, exit 0); a mutant that
+fires on a partial failure turns two cases red, and one that always fires turns 20 red.
 
 **Step-summary legs (v1.29.6).** `fitReport` is checked against the cut built by hand at every cap
 across a hand-labelled report: a mid cut, a crash note kept where no row fits, a report with no row
