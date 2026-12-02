@@ -257,7 +257,7 @@ process.on('uncaughtException', (e) => {
   // exempting everything.
   const firstParty = resolveFirstPartyOwners({
     callerRepo: env.GITHUB_REPOSITORY,          // (a) e.g. creme-ypsilon/lampakia-astro
-    actionRepo: env.ACTION_REPOSITORY || env.GITHUB_ACTION_REPOSITORY, // (b) e.g. mvalasis/ci-actions — '' on a local `./` ref
+    actionRepo: env.ACTION_REPOSITORY || env.GITHUB_ACTION_REPOSITORY, // (b) e.g. creme-ypsilon/ci-actions — '' on a local `./` ref
     extraOwners: env.FIRST_PARTY_OWNERS,        // (c) `first-party-owners` input, space/comma separated
   });
   const unpinned = scanUnpinnedActions(loadWorkflows(), firstParty);

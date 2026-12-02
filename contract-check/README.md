@@ -53,7 +53,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7        # brings your committed contract manifest
-      - uses: mvalasis/ci-actions/contract-check@v1
+      - uses: creme-ypsilon/ci-actions/contract-check@v1
         with:
           manifest: contract/wp-rest.json
           fail-on-critical: 'false'      # report first; enforce once clean
@@ -64,7 +64,7 @@ jobs:
 Or, for a quick transport+encoding floor without a manifest, pass an inline `endpoints` map:
 
 ```yaml
-      - uses: mvalasis/ci-actions/contract-check@v1
+      - uses: creme-ypsilon/ci-actions/contract-check@v1
         with:
           endpoints: |
             {"products":"https://cms.example.gr/wp-json/wc/store/products?per_page=1",

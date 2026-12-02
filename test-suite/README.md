@@ -65,7 +65,7 @@ real green run unless you look. Two shapes hit real callers:
 only thing that makes the gate real:
 
 ```yaml
-- uses: mvalasis/ci-actions/test-suite@v1
+- uses: creme-ypsilon/ci-actions/test-suite@v1
   with:
     test-command: 'bash tests/bin/run-suites.sh php'   # plain-script suite runner
     # test-command: 'php phpunit.phar'                 # gitignored-phar WP repos (epn.one)
@@ -103,7 +103,7 @@ jobs:
       - uses: actions/setup-node@v7
         with: { node-version: '22' }
       - run: npm ci                     # or: pnpm i --frozen-lockfile / bun install --frozen-lockfile / composer install
-      - uses: mvalasis/ci-actions/test-suite@v1
+      - uses: creme-ypsilon/ci-actions/test-suite@v1
         with:
           # working-directory: apps/web   # monorepo sub-package
           # stack: node                   # skip auto-detection

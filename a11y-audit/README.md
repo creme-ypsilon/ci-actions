@@ -15,7 +15,7 @@ jobs:
   a11y:
     runs-on: ubuntu-latest
     steps:
-      - uses: mvalasis/ci-actions/a11y-audit@v1
+      - uses: creme-ypsilon/ci-actions/a11y-audit@v1
         with:
           urls: |
             https://example.com/

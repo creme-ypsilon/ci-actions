@@ -77,7 +77,7 @@ jobs:
   seo:
     runs-on: ubuntu-latest
     steps:
-      - uses: mvalasis/ci-actions/seo-aeo@v1
+      - uses: creme-ypsilon/ci-actions/seo-aeo@v1
         with:
           sitemap-url: https://www.example.com/sitemap_index.xml
           # urls: |                       # …or an explicit list instead of a sitemap

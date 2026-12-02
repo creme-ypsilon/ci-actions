@@ -32,7 +32,7 @@ const graded = [];
 
 const baseHeaders = {
   accept: 'application/json',
-  'user-agent': 'Mozilla/5.0 (compatible; ci-actions-contract-check/1.0; +https://github.com/mvalasis/ci-actions)',
+  'user-agent': 'Mozilla/5.0 (compatible; ci-actions-contract-check/1.0; +https://github.com/creme-ypsilon/ci-actions)',
 };
 // The WAF-bypass token + LiteSpeed cookie go ONLY to the configured endpoint hosts and their
 // www/apex variants — never to a redirect target on another origin. undici forwards custom

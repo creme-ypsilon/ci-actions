@@ -53,7 +53,7 @@ const TIMEOUT_MS = posInt(env.AGENT_BENCHMARK_TIMEOUT_MS, 120000);    // ora sco
 const POLL_MS = posInt(env.AGENT_BENCHMARK_POLL_MS, 20000);            // ora's GET allows 10 a minute per IP
 const POLL_MAX_MS = posInt(env.AGENT_BENCHMARK_POLL_MAX_MS, 240000);
 const MAX_BYTES = 5 * 1024 * 1024;                                      // a full ora audit is ~65 KB
-const UA = 'ci-actions-agent-benchmark/1.0 (+https://github.com/mvalasis/ci-actions)';
+const UA = 'ci-actions-agent-benchmark/1.0 (+https://github.com/creme-ypsilon/ci-actions)';
 const GRADE = /^[A-F][+-]?$/;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

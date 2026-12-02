@@ -51,7 +51,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with: { fetch-depth: 0 }       # diff scope + history secrets need git history
-      - uses: mvalasis/ci-actions/security-baseline@v1
+      - uses: creme-ypsilon/ci-actions/security-baseline@v1
         with:
           scan-scope: diff               # changed files vs base-ref
           semgrep-severity: ERROR        # community-rule block severity
@@ -123,7 +123,7 @@ against its sha512 integrity).
 **Overriding a version.** Set the version and the digest of what it downloads, together:
 
 ```yaml
-      - uses: mvalasis/ci-actions/security-baseline@v1
+      - uses: creme-ypsilon/ci-actions/security-baseline@v1
         with:
           gitleaks-version: '8.30.0'
           gitleaks-sha256: '79a3ab579b53f71efd634f3aaf7e04a0fa0cf206b7ed434638d1547a2470a66e'

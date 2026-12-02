@@ -52,7 +52,7 @@ const graded = [];
 const norm2 = (u) => { try { const x = new URL(u); return (x.origin + x.pathname).replace(/\/+$/, '') || x.origin; } catch { return null; } };
 const extractLocs = (xml) => [...String(xml).matchAll(/<loc>\s*(?:<!\[CDATA\[)?\s*([^<\s\]]+)\s*(?:\]\]>)?\s*<\/loc>/gi)].map((m) => m[1]);
 
-const baseHeaders = { 'user-agent': 'Mozilla/5.0 (compatible; ci-actions-seo/1.0; +https://github.com/mvalasis/ci-actions)' };
+const baseHeaders = { 'user-agent': 'Mozilla/5.0 (compatible; ci-actions-seo/1.0; +https://github.com/creme-ypsilon/ci-actions)' };
 // The WAF-bypass token + LiteSpeed cookie go ONLY to the configured host(s) and their www/apex
 // variants — never to a redirect/sitemap target on another origin. undici forwards custom
 // headers across cross-origin redirects (it only strips Cookie/Authorization), so we gate the

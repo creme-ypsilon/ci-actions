@@ -104,7 +104,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - uses: mvalasis/ci-actions/deps-currency@v1
+      - uses: creme-ypsilon/ci-actions/deps-currency@v1
         with:
           severity-floor: HIGH           # CRITICAL | HIGH | MODERATE | LOW
           # ecosystems: 'npm composer'   # default 'auto' (detect by lockfile presence)
@@ -134,7 +134,7 @@ The unpinned-action scan exempts `actions/*`, `github/*`, and every owner in the
 set**, which is the union of:
 
 1. the **caller's** owner — from `github.repository`;
-2. **this action's own** owner — from `github.action_repository` (`mvalasis`, for `mvalasis/ci-actions`);
+2. **this action's own** owner — from `github.action_repository` (`creme-ypsilon`, for `creme-ypsilon/ci-actions`);
 3. anything listed in **`first-party-owners`**.
 
 Owners are matched case-insensitively. The report prints the resolved set, so an unexpected row can

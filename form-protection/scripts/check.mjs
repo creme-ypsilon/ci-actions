@@ -41,7 +41,7 @@ const ICON = { critical: '❌', warn: '⚠️', info: 'ℹ️', ok: '✅' };
 // page-controlled string in a report line goes through it, and every line starts with our text.
 const graded = [];
 
-const baseHeaders = { 'user-agent': 'Mozilla/5.0 (compatible; ci-actions-form-protection/1.0; +https://github.com/mvalasis/ci-actions)' };
+const baseHeaders = { 'user-agent': 'Mozilla/5.0 (compatible; ci-actions-form-protection/1.0; +https://github.com/creme-ypsilon/ci-actions)' };
 // WAF-bypass token + LiteSpeed cookie go ONLY to the configured host(s) and
 // their www/apex variants — never to an off-host redirect target (undici keeps
 // custom headers across cross-origin redirects, so we scope by host ourselves

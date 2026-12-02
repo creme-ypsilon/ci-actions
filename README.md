@@ -11,6 +11,11 @@ workflow — so the logic lives **here**, not duplicated per repo.
 > Actions `uses:` needs a runner-reachable repo, and the local-tooling
 > canonical (`~/.claude`, private — infra playbooks) can't serve that role.
 
+> **Home:** `creme-ypsilon/ci-actions` since 2026-12-03, moved from `mvalasis/ci-actions`.
+> GitHub redirects the old name, so a caller still on `mvalasis/ci-actions/<action>@v1`
+> resolves. Never create a new `ci-actions` repo under `mvalasis`: it would end that
+> redirect, and every caller still on the old name would run that repo's code.
+
 ## Versioning & releasing (all actions)
 
 Callers pin the **floating major tag** `@v1` — the standard GitHub-Actions
@@ -87,6 +92,8 @@ A normal release = **one tag move**, not a commit in any caller repo. As of
 `linkcheck`, `verify-homepage`) pins `@v1`. Where `v1` points is read live, never
 from prose: `git tag --points-at v1` (the entries below are in release order,
 newest first — an entry whose tag is not yet cut says so).
+
+**v1.32.6** *(tag not yet cut)* — the repo moved from `mvalasis/ci-actions` to `creme-ypsilon/ci-actions` (2026-12-03), and every caller's refs moved in its own repo the same day. The User-Agent of `seo-aeo`, `contract-check`, `form-protection` and `agent-benchmark` now links the new home, and every usage example names `creme-ypsilon/ci-actions/<action>@v1`. No owner literal had to change in code: first-party ownership is read at runtime from `github.action_repository` (v1.10.0), and a vendored semgrep rule id is read by its last segment, so the `_actions/<owner>/` path on the runner never mattered. **Caller-visible:** the User-Agent's URL only. GitHub redirects the old name, so a ref still on `mvalasis/ci-actions` resolves.
 
 **v1.32.5** *(anchor `4aaf8d5`; `v1` moved onto it 2026-12-02)* — `form-protection`, `seo-aeo`, `contract-check`: a run that tested nothing no longer passes. Each skips a page (an endpoint, in `contract-check`) that answers 401, 403, 408, 425, 429 or a 5xx, or whose fetch fails, with a WARN (`form-protection` skips any other non-2xx too). When every one was skipped, no check ran, and the run still printed PASS and exited 0 under `fail-on-critical` (read in `form-protection`'s code on 2026-12-02, never seen to fire; the other two had the same branch). That run is now the CRITICAL `no-pages-tested` (`no-endpoints-tested` in `contract-check`), its line naming each status, counted (`HTTP 403 ×2, fetch failed ×1`), annotated like `no-urls-resolved`. Some pages refused stays a WARN each, and the rest are tested. `contract-check`'s verdict for it says the gate tested nothing, never that a payload changed, and its PASS line counts the endpoints that did not answer. Touches each action's `check.mjs` and `selftest.mjs` (every page refused, some, none, end to end; on the v1.32.4 code the all-refused assertions go red). **Caller-visible:** an enforcing caller whose every page or endpoint fails to load now blocks; a report-only one gets a `::warning`. A run with at least one page or endpoint tested is unchanged. Checked before the move: the 516 reports of the 18 enforcing caller workflows since 2026-09-01 had not one page or endpoint refused.
 
@@ -1756,7 +1763,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7        # brings your scripts/linkcheck-allow.txt
-      - uses: mvalasis/ci-actions/linkcheck@v1
+      - uses: creme-ypsilon/ci-actions/linkcheck@v1
         with:
           sitemap-url: https://www.example.com/sitemap_index.xml
           host: example.com
@@ -1996,7 +2003,7 @@ non-ASCII path C-quoted, and a changed pull input with a Greek name matched no g
 ```yaml
       - name: Pull tier
         id: tier
-        uses: mvalasis/ci-actions/pull-tier@v1
+        uses: creme-ypsilon/ci-actions/pull-tier@v1
         with:
           mode: decide
           paths: |
@@ -2016,7 +2023,7 @@ non-ASCII path C-quoted, and a changed pull input with a Greek name matched no g
 
       - name: Record the pull marker
         if: steps.tier.outputs.pull == 'true'
-        uses: mvalasis/ci-actions/pull-tier@v1
+        uses: creme-ypsilon/ci-actions/pull-tier@v1
         with:
           mode: record
           count-paths: |
@@ -2043,7 +2050,7 @@ stops the credential this gate exists for, not every credential. Put the step ri
 and before the build, on the workflow's own branch events:
 
 ```yaml
-- uses: mvalasis/ci-actions/verify-signature@v1
+- uses: creme-ypsilon/ci-actions/verify-signature@v1
   with:
     allowed-signers: |
       manos namespaces="git" ssh-ed25519 AAAA…
@@ -2109,7 +2116,7 @@ regardless of policy.
         run: bun run astro build
 
       - name: Latin URLs (ASCII page-URL gate)
-        uses: mvalasis/ci-actions/latin-urls@v1
+        uses: creme-ypsilon/ci-actions/latin-urls@v1
         # with:
         #   greek-urls-ok: 'true'   # prevedourougr only
 

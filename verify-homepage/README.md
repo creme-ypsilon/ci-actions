@@ -62,7 +62,7 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v7      # brings scripts/verify-nav.json
-      - uses: mvalasis/ci-actions/verify-homepage@v1
+      - uses: creme-ypsilon/ci-actions/verify-homepage@v1
         with:
           urls: |
             https://www.example.com/
@@ -209,7 +209,7 @@ that merely sits beside a box, and nothing in the fleet read computed `cursor`. 
 same page load as `render`, after the measurement, at every viewport.
 
 ```yaml
-      - uses: mvalasis/ci-actions/verify-homepage@v1
+      - uses: creme-ypsilon/ci-actions/verify-homepage@v1
         with:
           checks: render,nav,affordance   # opt-in: the default stays `render,nav`
           fail-on-structure: 'true'       # unchanged — governs render + nav only
@@ -285,7 +285,7 @@ template exactly:
   so they add no page loads. `motion` needs its own browser contexts (below).
 
 ```yaml
-      - uses: mvalasis/ci-actions/verify-homepage@v1
+      - uses: creme-ypsilon/ci-actions/verify-homepage@v1
         with:
           checks: render,nav,affordance,focus,forms,target,motion,consent
           fail-on-structure: 'true'   # unchanged — governs render + nav only

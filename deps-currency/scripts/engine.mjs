@@ -172,7 +172,7 @@ export function filterByFloor(findings, floor) {
 // single workflow YAML body — no YAML lib (zero-dep), heuristic but FP-disciplined:
 //   - only flags steps whose `uses:` is a third-party `owner/repo@ref` (skips local
 //     `./...`, `docker://`, first-party `actions/*` / `github/*`, AND any owner in the
-//     FIRST-PARTY OWNER SET — our own shared actions, e.g. `mvalasis/ci-actions@v1`,
+//     FIRST-PARTY OWNER SET — our own shared actions, e.g. `creme-ypsilon/ci-actions@v1`,
 //     are first-party + deliberately floating-tag-pinned by the fleet's versioning
 //     policy; flagging them on every caller is pure noise),
 //   - only when the ref is NOT a full 40-char hex SHA,
@@ -217,7 +217,7 @@ export function normalizeOwners(spec) {
 
 // Resolve the first-party owner set per the ownership-split contract — the union of:
 //   (a) the CALLER's owner — from `github.repository` (e.g. `creme-ypsilon/lampakia-astro`)
-//   (b) the ACTION's own owner — from `github.action_repository` (e.g. `mvalasis/ci-actions`).
+//   (b) the ACTION's own owner — from `github.action_repository` (e.g. `creme-ypsilon/ci-actions`).
 //       This is the part that fixes the split. It is EMPTY for a local `./` invocation, and an
 //       empty value must contribute NOTHING (never an `''` owner) — the set then correctly
 //       degrades to caller-only, which is the right answer when the action IS the caller's repo.

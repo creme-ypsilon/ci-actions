@@ -92,9 +92,9 @@ runs:
         GH_TOKEN: ${{ github.token }}
         FIRST_PARTY_OWNERS: ${{ inputs.first-party-owners }}
         GITHUB_REPOSITORY: ${{ github.repository }}
-        # The ACTION's own repo — `mvalasis/ci-actions` here — which is NOT derivable from
-        # github.repository since the 2026-08 ownership split moved the callers to `creme-ypsilon`
-        # while ci-actions stayed on `mvalasis`. It is EMPTY for a local `./` invocation (this
+        # The ACTION's own repo — `creme-ypsilon/ci-actions` here (`mvalasis` until 2026-12-03) — NOT derivable
+        # from github.repository: the callers sit under more than one owner since the 2026-08 split
+        # (some stay on `mvalasis`). It is EMPTY for a local `./` invocation (this
         # repo's own selftest workflows); the resolver drops empties, so that degrades to
         # caller-only rather than minting a bogus ''-owner that would exempt everything.
         #

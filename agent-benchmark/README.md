@@ -25,7 +25,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - id: bench
-        uses: mvalasis/ci-actions/agent-benchmark@v1
+        uses: creme-ypsilon/ci-actions/agent-benchmark@v1
         with:
           url: https://www.example.com/
           # ora: 'false'   # a host that must not appear on ora's public leaderboard
