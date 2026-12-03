@@ -18,7 +18,7 @@ inputs:
     default: 'src/pages'
   products-dir:
     description: >-
-      Pulled product-content directory (lampakia shape). Each entry's basename
+      Pulled product-content directory (shop-site shape). Each entry's basename
       must be [a-zA-Z0-9._-] and contain no "%". Skipped when the directory
       does not exist (content sites have none).
     required: false
@@ -26,7 +26,7 @@ inputs:
   greek-urls-ok:
     description: >-
       'true' exempts the src/pages and dist/ audits (a site whose page slugs
-      are deliberately Greek — prevedourougr). The product-slug audit still runs.
+      are deliberately Greek — author-astro). The product-slug audit still runs.
     required: false
     default: 'false'
   uploads-exclude:

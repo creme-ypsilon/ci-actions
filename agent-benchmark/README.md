@@ -124,7 +124,7 @@ completion, a CDN copy older than the scan in hand, a stuck analysis, the 429 pa
 could-not-look shape, hostile scanner strings, the input switches and URL clean-up, unwritable
 sinks, and the `action.yml` → script wiring; and that every case exits 0. 27 targeted mutants of
 `benchmark.mjs` each turn it red. CI runs it, then a live
-smoke run against lampakia (`.github/workflows/agent-benchmark-selftest.yml`).
+smoke run against shop-site (`.github/workflows/agent-benchmark-selftest.yml`).
 
 ## Implementation
 

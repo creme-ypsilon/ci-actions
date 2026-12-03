@@ -235,7 +235,7 @@ const noRun = run(tree({
 check('a tree whose YAML holds no run: block exits 2', noRun.status === 2 && noRun.stdout.includes('read 0 run: block(s)'),
   JSON.stringify([noRun.status, noRun.stdout.slice(0, 200)]));
 
-// luxairport-frontend's shape once its one finding (ci.yml:94) took a here-string:
+// portal-mobile's shape once its one finding (ci.yml:94) took a here-string:
 // run: blocks, and no printf/echo pipe left anywhere.
 const SIBLING = (line) => ({
   '.github/workflows/ci.yml': src('on: push', 'jobs:', '  t:', '    runs-on: ubuntu-latest', '    steps:', '      - run: |',

@@ -156,7 +156,7 @@ console.log('\n# first-party owner resolution (the 2026-08 ownership split)');
   // (a) caller's owner ∪ (b) the ACTION's own owner ∪ (c) the first-party-owners input.
   // (b) is the whole point: after 11 repos moved to `creme-ypsilon` while mvalasis/ci-actions
   // stayed put, the caller's owner alone no longer identifies the fleet's own shared actions.
-  const split = firstPartyOwners({ repository: 'creme-ypsilon/lampakia-astro', actionRepository: 'mvalasis/ci-actions' });
+  const split = firstPartyOwners({ repository: 'creme-ypsilon/shop-astro', actionRepository: 'mvalasis/ci-actions' });
   check('owner set spans BOTH sides of the split', split.has('creme-ypsilon') && split.has('mvalasis'), [...split].join(','));
   check('extra owners from the input are merged', firstPartyOwners({ repository: 'a/b', extra: 'Foo, bar baz' }).size === 4);
   check('owner comparison is lowercased', firstPartyOwners({ repository: 'MVALASIS/ci-actions' }).has('mvalasis'));
@@ -177,7 +177,7 @@ console.log('\n# gha-unpinned-action post-filter (first-party noise, fail-toward
   });
   // Injected reader: no disk, no cwd dependence — the test owns the "file contents" outright.
   const reader = (text) => () => text;
-  const owners = firstPartyOwners({ repository: 'creme-ypsilon/lampakia-astro', actionRepository: 'mvalasis/ci-actions' });
+  const owners = firstPartyOwners({ repository: 'creme-ypsilon/shop-astro', actionRepository: 'mvalasis/ci-actions' });
 
   const fp = filterFirstPartyGha([R('mvalasis/ci-actions/linkcheck@v1')], owners, reader('      - uses: mvalasis/ci-actions/linkcheck@v1'));
   check('first-party THREE-segment ref is suppressed', fp.length === 0, JSON.stringify(fp));
@@ -831,7 +831,7 @@ console.log('\n# scan.mjs end to end — the job log carries the report; secret 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-e2e-'));
   try {
     // Planted values are minted at run time: a secret-shaped literal in this file would trip the
-    // very scan it tests (luxairportlu 739c623 was blocked by exactly such a canary constant).
+    // very scan it tests (portal-wp 739c623 was blocked by exactly such a canary constant).
     const mint = (tag) => `${tag}${crypto.randomBytes(15).toString('hex').toUpperCase()}`;
     const planted = { diff: mint('GLDIFF'), hist: mint('GLHIST'), live: mint('THLIVE') };
     // A leak is any 8-char run of a planted value: redact() keeps first4…last4 around an ellipsis, so
@@ -938,7 +938,7 @@ console.log('\n# scan.mjs end to end — the job log carries the report; secret 
       `::${level} file=app/config.php,line=3,title=security-baseline secret-verified::secret-verified Github at app/config.php:3`,
     ];
 
-    // (A) On Actions, lux-shaped (one T1 promoted): summary + job log + annotations.
+    // (A) On Actions, portal-shaped (one T1 promoted): summary + job log + annotations.
     const a = scan({ GITHUB_STEP_SUMMARY: summaryPath, GITHUB_ACTIONS: 'true', CRITICAL_CHECKS: 'wp-rest-error-detail' });
     check('Actions run: three T0 + one promoted T1 BLOCK (exit 1)', a.status === 1, `exit ${a.status}`);
     check('the step summary is the report, verdict included', a.summary.startsWith('## 🔒 security-baseline') && a.summary.includes('\nBLOCKED — 4 critical finding(s).'));
@@ -1152,7 +1152,7 @@ console.log('\n# scan.mjs end to end — the job log carries the report; secret 
       && j.stdout.includes('- ⚠️ semgrep WP/PHP + Astro/TS rule packs — semgrep exit 7: InvalidRuleSchemaError (its checks only warn for this caller: reported, not a fault)')
       && j.stdout.includes('\nPASS — no critical findings. 1 scanner leg(s) that only warn here could not look (above).\n'), verdict(j));
     const jp = broken({ SEMGREP_BIN: sgPack }, { CRITICAL_CHECKS: 'wp-rest-error-detail' });
-    check('(J) the same leg with one of its checks promoted (the five lux-shaped callers): FAULT, exit 1', jp.status === 1
+    check('(J) the same leg with one of its checks promoted (the five portal-shaped callers): FAULT, exit 1', jp.status === 1
       && jp.stdout.includes('\nFAULT — 1 scanner leg(s) that could have blocked could not look (semgrep WP/PHP + Astro/TS rule packs).'), verdict(jp));
 
     // (K) trufflehog dies on the diff range (T0). Its log's tail is quoted with tokens cut, so a live

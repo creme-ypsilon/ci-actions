@@ -360,7 +360,7 @@ def extraction_checks(linkcheck):
 
     `\\bhref=` / `\\bsrc=` also match INSIDE a longer attribute name, because `-`
     satisfies `\\b`. Every client-side dialect then donates its expressions to the
-    crawl. Live instance: lux-airport.lu emits
+    crawl. Live instance: portal.example emits
 
         <img data-wp-bind--src="state.selectedImage.currentSrc">
 
@@ -1035,7 +1035,7 @@ def crash_guard_checks():
 
 
 def crawl_floor_checks(ay=None):
-    """The collapsed-crawl floor — the 2026-09-06 lampakia-astro class.
+    """The collapsed-crawl floor — the 2026-09-06 shop-astro class.
 
     Scheduled run 33382684973 reported `48 checked | 10 fatal` -> FAIL and named
     ten `/katigoria/…` URLs as broken. Every one returns 200; the next full run

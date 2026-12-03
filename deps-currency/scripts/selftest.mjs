@@ -271,7 +271,7 @@ console.log('\n# first-party owner SET — the 2026-08 caller/action ownership s
   // on `mvalasis`, the caller-derived owner stopped matching the action's owner and every
   // `mvalasis/ci-actions/*@v1` ref became an "unpinned third-party action" on every org caller.
   // These fixtures keep the two owners DELIBERATELY DIFFERENT so the union is doing real work.
-  const CALLER = 'creme-ypsilon';   // github.repository owner, post-move (e.g. creme-ypsilon/lampakia-astro)
+  const CALLER = 'creme-ypsilon';   // github.repository owner, post-move (e.g. creme-ypsilon/shop-astro)
   const ACTION = 'mvalasis';        // github.action_repository owner — ci-actions did NOT move
   // A caller workflow shaped like the live ones: one of OUR shared actions, one genuine
   // third-party action, and a secret in the file (the consuming-secrets qualifier).
@@ -309,14 +309,14 @@ console.log('\n# first-party owner SET — the 2026-08 caller/action ownership s
 
 console.log('\n# owner-set derivation (resolveFirstPartyOwners / normalizeOwners)');
 {
-  const r = resolveFirstPartyOwners({ callerRepo: 'creme-ypsilon/lampakia-astro', actionRepo: 'mvalasis/ci-actions' });
+  const r = resolveFirstPartyOwners({ callerRepo: 'creme-ypsilon/shop-astro', actionRepo: 'mvalasis/ci-actions' });
   check('derives caller ∪ action owner from the two repo slugs', r.join(',') === 'creme-ypsilon,mvalasis', JSON.stringify(r));
-  const withExtra = resolveFirstPartyOwners({ callerRepo: 'creme-ypsilon/lux-pm', actionRepo: 'mvalasis/ci-actions', extraOwners: 'acme, Other-Org' });
+  const withExtra = resolveFirstPartyOwners({ callerRepo: 'creme-ypsilon/portal-pm', actionRepo: 'mvalasis/ci-actions', extraOwners: 'acme, Other-Org' });
   check('first-party-owners input adds extras (split on space/comma, lowercased)', withExtra.join(',') === 'creme-ypsilon,mvalasis,acme,other-org', JSON.stringify(withExtra));
   // local `./` ref — the case the selftest workflows actually exercise
   const localRef = resolveFirstPartyOwners({ callerRepo: 'mvalasis/ci-actions', actionRepo: '' });
   check("empty action_repository contributes NOTHING (no '' owner)", localRef.length === 1 && localRef[0] === 'mvalasis', JSON.stringify(localRef));
-  check('same caller+action owner de-duplicates to one entry', resolveFirstPartyOwners({ callerRepo: 'mvalasis/epn-astro', actionRepo: 'mvalasis/ci-actions' }).join(',') === 'mvalasis');
+  check('same caller+action owner de-duplicates to one entry', resolveFirstPartyOwners({ callerRepo: 'mvalasis/agency-astro', actionRepo: 'mvalasis/ci-actions' }).join(',') === 'mvalasis');
   check('no env at all (both empty) → EMPTY set, not a set containing ""', resolveFirstPartyOwners({}).length === 0);
   check('normalizeOwners drops empty/whitespace tokens', normalizeOwners(['', '   ', null, undefined, ',']).size === 0);
   check('normalizeOwners parses a single string, an array, and a separated string identically', normalizeOwners('mvalasis').has('mvalasis') && normalizeOwners(['mvalasis']).has('mvalasis') && normalizeOwners('mvalasis creme-ypsilon').size === 2 && normalizeOwners('mvalasis,creme-ypsilon').size === 2);
@@ -341,7 +341,7 @@ console.log('\n# END-TO-END wiring: action.yml env → scan.mjs → report (stil
   check('action.yml does NOT shadow the ambient GITHUB_ACTION_REPOSITORY', !/^\s*GITHUB_ACTION_REPOSITORY:/m.test(actionYml));
   check('action.yml passes the input as FIRST_PARTY_OWNERS', /FIRST_PARTY_OWNERS:\s*\$\{\{\s*inputs\.first-party-owners\s*\}\}/.test(actionYml));
 
-  // A caller tree shaped like lampakia-astro post-move: our own shared action + a real third party.
+  // A caller tree shaped like shop-astro post-move: our own shared action + a real third party.
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'deps-currency-selftest-'));
   fs.mkdirSync(path.join(tmp, '.github', 'workflows'), { recursive: true });
   fs.writeFileSync(path.join(tmp, '.github', 'workflows', 'linkcheck-weekly.yml'),
@@ -372,7 +372,7 @@ console.log('\n# END-TO-END wiring: action.yml env → scan.mjs → report (stil
   };
 
   // (1) the live post-split shape: org caller, personal-account action.
-  const split = runCli({ GITHUB_REPOSITORY: 'creme-ypsilon/lampakia-astro', ACTION_REPOSITORY: 'mvalasis/ci-actions' });
+  const split = runCli({ GITHUB_REPOSITORY: 'creme-ypsilon/shop-astro', ACTION_REPOSITORY: 'mvalasis/ci-actions' });
   check('CLI runs clean with no osv-scanner present (report mode)', split.exit === 0, `exit=${split.exit} ${split.stderr.slice(0, 200)}`);
   check('CLI exempts our own ci-actions ref on an org caller', !split.summary.includes('mvalasis/ci-actions'), split.summary.slice(0, 400));
   check('CLI still reports the genuine third-party', split.summary.includes('oven-sh/setup-bun@v2.2.0'));
@@ -385,18 +385,18 @@ console.log('\n# END-TO-END wiring: action.yml env → scan.mjs → report (stil
   // proves the second one actually works: context source blank, ambient populated, exemption still
   // correct. Without it the redundancy would be decorative — present in the wiring, never executed,
   // and therefore free to rot.
-  const ambientOnly = runCli({ GITHUB_REPOSITORY: 'creme-ypsilon/lampakia-astro', ACTION_REPOSITORY: '', GITHUB_ACTION_REPOSITORY: 'mvalasis/ci-actions' });
+  const ambientOnly = runCli({ GITHUB_REPOSITORY: 'creme-ypsilon/shop-astro', ACTION_REPOSITORY: '', GITHUB_ACTION_REPOSITORY: 'mvalasis/ci-actions' });
   check('ambient GITHUB_ACTION_REPOSITORY alone still exempts our own ref', /unpinned-action advisories: 1\b/.test(ambientOnly.summary), ambientOnly.summary.slice(-200));
   check('…and the ambient owner is named in the report', ambientOnly.summary.includes('`mvalasis`'));
 
   // (1c) precedence when the two disagree: the context value wins, the ambient is only a fallback.
   // Asserted so the `||` is a deliberate rule rather than an accident of ordering.
-  const bothSet = runCli({ GITHUB_REPOSITORY: 'creme-ypsilon/lampakia-astro', ACTION_REPOSITORY: 'mvalasis/ci-actions', GITHUB_ACTION_REPOSITORY: 'oven-sh/setup-bun' });
+  const bothSet = runCli({ GITHUB_REPOSITORY: 'creme-ypsilon/shop-astro', ACTION_REPOSITORY: 'mvalasis/ci-actions', GITHUB_ACTION_REPOSITORY: 'oven-sh/setup-bun' });
   check('context ACTION_REPOSITORY wins over the ambient when both are set', /unpinned-action advisories: 1\b/.test(bothSet.summary) && bothSet.summary.includes('oven-sh/setup-bun@v2.2.0'), bothSet.summary.slice(-200));
 
   // (2) local `./` invocation — BOTH sources are empty. Caller-only set: our own ref is
   // (correctly) flagged, and crucially the empty value has NOT exempted everything.
-  const localRef = runCli({ GITHUB_REPOSITORY: 'creme-ypsilon/lampakia-astro' });
+  const localRef = runCli({ GITHUB_REPOSITORY: 'creme-ypsilon/shop-astro' });
   check('both action-repo sources empty → caller-only, own ref flagged, third-party still flagged', /unpinned-action advisories: 2\b/.test(localRef.summary), localRef.summary.slice(-200));
 
   // (3) this repo running its OWN selftest workflow: caller IS ci-actions, action ref is local.
@@ -404,7 +404,7 @@ console.log('\n# END-TO-END wiring: action.yml env → scan.mjs → report (stil
   check('ci-actions scanning itself via a local ./ ref still exempts its own owner', /unpinned-action advisories: 1\b/.test(selfHosted.summary), selfHosted.summary.slice(-200));
 
   // (4) the escape hatch reaches the engine through the input.
-  const extra = runCli({ GITHUB_REPOSITORY: 'creme-ypsilon/lampakia-astro', FIRST_PARTY_OWNERS: 'mvalasis oven-sh' });
+  const extra = runCli({ GITHUB_REPOSITORY: 'creme-ypsilon/shop-astro', FIRST_PARTY_OWNERS: 'mvalasis oven-sh' });
   check('first-party-owners input reaches the scan (both refs exempted)', /unpinned-action advisories: 0\b/.test(extra.summary), extra.summary.slice(-200));
 
   fs.rmSync(tmp, { recursive: true, force: true });
@@ -429,13 +429,13 @@ console.log('\n# report rendering is deterministic + spoof-safe');
   check('safe() caps length', safe('x'.repeat(500), 50).length === 50);
   // The Lockfile column: the workspace-relative `file` scan.mjs locates, else osv's own path cut at 60.
   // Until v1.29.5 it was always osv's path, absolute on a runner, so the lockfile's name was cut off.
-  const ABS = '/home/runner/work/lampakia-astro/lampakia-astro/apps/web/package-lock.json';
+  const ABS = '/home/runner/work/shop-astro/shop-astro/apps/web/package-lock.json';
   const lodash = parsed.find((f) => f.name === 'lodash');
   const column = (f) => (renderReport([f], [], { floor: 'HIGH' }).match(/^\| 🔴 CRITICAL \|.* \| ([^|]*) \|$/m) || [])[1];
   const rel = column({ ...lodash, source: ABS, file: 'apps/web/package-lock.json' });
   check('Lockfile column: the workspace-relative file, not the absolute path osv printed', rel === 'apps/web/package-lock.json', JSON.stringify(rel));
   const out = column({ ...lodash, source: ABS, file: '' });
-  check("Lockfile column: no file (outside the workspace) → osv's path, cut at 60 as before", out === '/home/runner/work/lampakia-astro/lampakia-astro/apps/web/pac', JSON.stringify(out));
+  check("Lockfile column: no file (outside the workspace) → osv's path, cut at 60 as before", out === '/home/runner/work/shop-astro/shop-astro/apps/web/package-loc', JSON.stringify(out));
   const hostile = column({ ...lodash, source: ABS, file: `apps/\`we|b\`/[x](y)/${'n'.repeat(50)}/package-lock.json` });
   check('Lockfile column: the file goes through safe() too — stripped, and cut at 60', hostile === `apps/web/xy/${'n'.repeat(48)}`, JSON.stringify(hostile));
 }
@@ -572,7 +572,7 @@ console.log('\n# scan.mjs end to end — the job log carries the report; at/abov
         env: {
           PATH: process.env.PATH, HOME: tmp, TMPDIR: tmp, WORKING_DIRECTORY: tmp, GITHUB_WORKSPACE: tmp,
           OSV_BIN: stub, GH_BIN: path.join(tmp, 'no-such-gh'), MANAGE_ISSUE: 'false',
-          GITHUB_REPOSITORY: 'creme-ypsilon/lampakia-astro', ACTION_REPOSITORY: 'mvalasis/ci-actions', ...extra,
+          GITHUB_REPOSITORY: 'creme-ypsilon/shop-astro', ACTION_REPOSITORY: 'mvalasis/ci-actions', ...extra,
         },
       });
       const summary = fs.existsSync(summaryPath) && fs.statSync(summaryPath).isFile() ? fs.readFileSync(summaryPath, 'utf8') : '';
@@ -843,10 +843,10 @@ exit 0
     // handed over LOW first so the order is the engine's, every other one in a Greek-named directory
     // (two bytes a letter). Their body must come back at most 60,000 bytes: the report's head, whole
     // rows from the top, the rest of the report, and a note counting the rows left out.
-    const runUrl = (id) => `https://github.com/creme-ypsilon/lampakia-astro/actions/runs/${id}`;
+    const runUrl = (id) => `https://github.com/creme-ypsilon/shop-astro/actions/runs/${id}`;
     const RULE = '|---|---|---|---|---|---|';
     const rankOf = (row) => ({ CRITICAL: 0, HIGH: 1, MODERATE: 2, LOW: 3 })[(row.match(/^\| \S+ ([A-Z]+) \|/) || [])[1]] ?? 9;
-    const LOCK = '/home/runner/work/lampakia-astro/lampakia-astro/package-lock.json';
+    const LOCK = '/home/runner/work/shop-astro/shop-astro/package-lock.json';
     const GREEK = '/home/runner/work/ηλεκτρολογικά/ηλεκτρολογικά/εφαρμογή/package-lock.json';
     const osvFile = path.join(tmp, 'osv-report.json');
     const bodyFile = path.join(tmp, 'gh-body');
@@ -873,7 +873,7 @@ exit 0
       const report = at < 0 ? '' : r.summary.slice(0, at);
       const sent = fs.existsSync(bodyFile) ? fs.readFileSync(bodyFile) : null;
       const stamp = (String(sent || '').match(/^Scheduled [^\n]* \((\d{4}-\d{2}-\d{2})\)\.\n/) || [])[1];
-      const lead = `Scheduled dependency-currency sweep found advisories on **creme-ypsilon/lampakia-astro** (${stamp}).\n\nRun: ${runUrl(id)}\n\nThis issue auto-closes when the next scheduled run is clean.\n\n`;
+      const lead = `Scheduled dependency-currency sweep found advisories on **creme-ypsilon/shop-astro** (${stamp}).\n\nRun: ${runUrl(id)}\n\nThis issue auto-closes when the next scheduled run is clean.\n\n`;
       return { ...r, id, report, sent, lead, before: Buffer.from(lead + report) };
     };
     // What a cut body owes, each property on its own; `kept` and `rows` are the body's and the report's.

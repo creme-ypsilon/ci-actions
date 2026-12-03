@@ -11,8 +11,8 @@ the payload against a manifest of required fields, type expectations, and money/
 dependencies** (Node 22 built-in `fetch` + `JSON.parse`; nothing to `npm ci`).
 
 This is the **api-contract seam** guard for the headless splits in the fleet:
-`cms.hlektrologos` → lampakia/ilektrologika, `cms.epn.one` → epn-astro, `prevedourou-wp` →
-prevedourougr, lux WP → the RN app. Wire it in the **consumer** repo so the contract describes what
+`cms.store` → shop-site/store-astro, `cms.agency.example` → agency-astro, `author-wp` →
+author-astro, portal WP → the RN app. Wire it in the **consumer** repo so the contract describes what
 *that* frontend depends on.
 
 ## Severity model — tiny CRITICAL core, promotable WARN drift
@@ -143,7 +143,7 @@ is null when stock isn't managed, an `image` that is null when there is none.
 
 Before this tier existed, both alternatives were wrong:
 
-- **`optional`** fires `optional-null` on every healthy run. On `lampakia-astro`, `sale_cents` is
+- **`optional`** fires `optional-null` on every healthy run. On `shop-astro`, `sale_cents` is
   null on **1712 / 1712** live products — a weekly WARN that can never be actioned, which trains
   the gate to be ignored.
 - **`types` only** type-checks a non-null value but catches neither the null nor the omission, so

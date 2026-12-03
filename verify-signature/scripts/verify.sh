@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # verify-signature: the commit must carry an SSH signature by a key in ALLOWED_SIGNERS. Ported from
-# luxairportlu's scripts/deploy-verify-signature.sh (7654db4). Needs no token, network or key.
+# portal-wp's scripts/deploy-verify-signature.sh (7654db4). Needs no token, network or key.
 # Env: ALLOWED_SIGNERS (ssh-keygen's allowed-signers format; the principal only names the signer in
 # the log, git matches the key), HEAD_SHA (the commit), EVENT_FORCED (`true` when the push replaced
 # history, v1.32.0).

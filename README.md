@@ -96,6 +96,8 @@ A normal release = **one tag move**, not a commit in any caller repo. As of
 from prose: `git tag --points-at v1` (the entries below are in release order,
 newest first — an entry whose tag is not yet cut says so).
 
+**v1.32.8** *(not yet cut)* — no client is named in this public repo any more: every caller name, client domain, host and person in the docs, comments, selftests and fixtures became a neutral placeholder (`shop-site`, `agency-site`, `store-site`, `author-site`, `portal-wp`, `*.example` hosts), and `.identifier-baseline` is empty, so the `identifiers` lint job blocks any identifier at all. The live self-tests (`agent-benchmark`, `contract-check`, `form-protection`, `seo-aeo`, `verify-homepage`, `linkcheck`) read their targets from repository secrets (`SELFTEST_SHOP_HOST`, `SELFTEST_FORM_HOST`, `SELFTEST_FORM_ENDPOINTS`, `SELFTEST_LINK_HOST`), masked in the public run logs, and fail on a step of their own while one is unset. `form-protection` names a form in its report by any `data-form` / `data-<prefix>-form` attribute, where it read one site's attribute by name. **Caller-visible:** a form carrying such an attribute is named by it in the report, as before for that one site.
+
 **v1.32.7** *(anchor `9f245a9`; `v1` moved onto it 2026-12-03)* — `a11y-audit`: the lock installs `ws` 8.23.0, the fix for GHSA-37g9-w4hg-h9qr (HIGH, memory exhaustion through unbounded automatic pong replies; published 2026-12-01), which turned the self-test's `advisories` job red on `9c2eb57`. puppeteer-core asks for `ws ^8.22.0`, so no override: `npm update ws --package-lock-only --before=2026-11-25` moved that one entry and nothing else (8.23.0 is from 2026-11-12; 8.23.1 is under a week old). **Caller-visible:** none beyond the installed `ws`.
 
 **v1.32.6** *(anchor `9c2eb57`; shipped by the `v1` move onto v1.32.7, 2026-12-03)* — the repo moved from `mvalasis/ci-actions` to `creme-ypsilon/ci-actions` (2026-12-03), and every caller's refs moved in its own repo the same day. The User-Agent of `seo-aeo`, `contract-check`, `form-protection` and `agent-benchmark` now links the new home, and every usage example names `creme-ypsilon/ci-actions/<action>@v1`. No owner literal had to change in code: first-party ownership is read at runtime from `github.action_repository` (v1.10.0), and a vendored semgrep rule id is read by its last segment, so the `_actions/<owner>/` path on the runner never mattered. **Caller-visible:** the User-Agent's URL only. A caller whose Actions settings allow only specified actions must list `creme-ypsilon/ci-actions/*@*`: the old owner passed implicitly, as the caller's own, and one such caller's runs all failed at startup until it was listed.
@@ -219,7 +221,7 @@ carries a report past 64 KiB whole.
 
 **v1.29.5** *(anchor `5e321ba`; `v1` moved onto it 2026-10-13)* — `deps-currency` fix, no new input. The report's Lockfile column named each lockfile by the
 absolute runner path osv-scanner prints, cut at 60 characters like every cell, so a typical row ended
-`| /home/runner/work/lampakia-astro/lampakia-astro/apps/web/pac |`: the lockfile's name cut off, in the job log, the step
+`| /home/runner/work/shop-astro/shop-astro/apps/web/pac |`: the lockfile's name cut off, in the job log, the step
 summary and the tracking issue. It now names the lockfile relative to the workspace (the repository root), as the annotation's
 `file=` has since v1.18.0 — `apps/web/package-lock.json` — and a lockfile outside the workspace keeps osv-scanner's path, cut
 at 60 as before. A typical row is shorter by 60 characters less the relative path's length (43 bytes for a root
@@ -309,16 +311,16 @@ could not look. **`agent-benchmark`** (new, report-only, always exits 0) asks or
 of the site, for the trend and the order of work — see [`agent-benchmark`](#agent-benchmark--what-public-agent-readiness-scanners-say)
 below. **Wiring:** rehearse `critical-checks: agent-markdown,…` with `fail-on-critical: false` once a site adopts one.
 
-**v1.28.3** *(anchor `02c5a01`; `v1` moved onto it 2026-10-07)* — `verify-homepage` fix, no new input. A fresh browser context always shows a site's first-visit cookie banner, so on EPN `/apply/` (phone widths) the banner sat over the consent label and the `affordance` label-click reported "something sits over it" for a cover every visitor dismisses first. The click leg now presses the banner's **Reject** (Decline / "necessary only" — never Accept) once and retries, and prints `ℹ️ … rejected the cookie banner` so the interaction is visible. A cover that is not a cookie/consent banner (header, chat widget, promo) and a banner with no reject on its first layer are left alone and stay findings (three selftest fixtures). Live `/apply/` + `/contact/`, 4 viewports: 0 findings.
+**v1.28.3** *(anchor `02c5a01`; `v1` moved onto it 2026-10-07)* — `verify-homepage` fix, no new input. A fresh browser context always shows a site's first-visit cookie banner, so on agency-site `/apply/` (phone widths) the banner sat over the consent label and the `affordance` label-click reported "something sits over it" for a cover every visitor dismisses first. The click leg now presses the banner's **Reject** (Decline / "necessary only" — never Accept) once and retries, and prints `ℹ️ … rejected the cookie banner` so the interaction is visible. A cover that is not a cookie/consent banner (header, chat widget, promo) and a banner with no reject on its first layer are left alone and stay findings (three selftest fixtures). Live `/apply/` + `/contact/`, 4 viewports: 0 findings.
 
 **v1.28.2** *(anchor `d65635c`; `v1` moved onto it 2026-10-07, superseding v1.28.1)* — `verify-homepage` fix to v1.28.1's own change, no new input. The `behavior: 'instant'`
 scroll let the label click reach the page before the scrolled frame was committed (Chromium hit-tests input against the last committed frame), so about 1 live run
-in 6 on EPN `/contact/` read "clicking the label text did not toggle the control". The `affordance` click leg now waits two animation frames after the scroll
+in 6 on agency-site `/contact/` read "clicking the label text did not toggle the control". The `affordance` click leg now waits two animation frames after the scroll
 and retries a miss once from a fresh scroll; a control that swallows the click fails twice and is still reported (the selftest's `#stuck` fixture). 14 live
 runs on `/contact/` (1920x1080, pre-scrolled to the bottom): 0 false findings, against 1 in 6 before. Do not roll `v1` back to v1.28.1.
 
 **v1.28.1** *(anchor `6d17251`; `v1` moved onto it 2026-10-07)* — `verify-homepage` fix, no new input. The `affordance` label-click scrolled the label to the middle and
-hit-tested in the same tick, so on a page with `scroll-behavior: smooth` (EPN) it read whatever sat over the label's OLD position (fixed header, cookie
+hit-tested in the same tick, so on a page with `scroll-behavior: smooth` (agency-site) it read whatever sat over the label's OLD position (fixed header, cookie
 banner) and reported a cover no user sees once the page has settled: `/apply/` and `/contact/` on the laptop viewport, 2026-10-07. It now scrolls with
 `behavior: 'instant'`. The `focus` Tab-walk had the same exposure (Tab's own scroll is smooth there) and now waits until the scroll position is unchanged
 for two frames (capped at its settle time) before measuring. Selftest: `selftest/affordance-smooth.html` (page pre-scrolled under a fixed header,
@@ -341,16 +343,16 @@ promotable list. **Caller-visible:** a new WARN line on any page that loads an e
 
 **v1.27.0** *(anchor `355d29a`; shipped by the same `v1` move 2026-10-06)* — `verify-homepage` gains five opt-in check families, **`checks: focus | forms | target |
 motion | consent`**, each report-only until a caller sets its own new input `fail-on-focus | -forms | -target | -motion |
--consent: true`. On 2026-10-06 the UI/UX gap review of EPN (`~/.claude/retros/UIUX-GAP-REVIEW-2026-10-06.md`) found
+-consent: true`. On 2026-10-06 the UI/UX gap review of agency-site (`~/.claude/retros/UIUX-GAP-REVIEW-2026-10-06.md`) found
 defects in rendered behaviour that no gate in the fleet reads. Same shape as `affordance` (v1.26.0): one module per
 family under `verify-homepage/scripts/`, the render page load shared (read-only families first, the Tab-walk after
 them, `affordance` last), its own switch that never moves the render/nav verdict or another family's, a fault in a
 check reported as the gate's own and exiting `fail-on-<check> ? 1 : 0`, findings grouped per cause across viewports,
 `::warning`/`::error` annotations with rule + selector + URL only (the ten GitHub keeps per level are now shared by all
 families). **`focus`** — a real Tab-walk (≤60 stops): **`skip-link-hidden`** (the first stop is an in-page `#anchor`
-and, focused, has no real size, is off-screen, transparent or hit-tests to something else — EPN's skip link sits behind
+and, focused, has no real size, is off-screen, transparent or hit-tests to something else — agency-site's skip link sits behind
 the 144px fixed header), **`focus-obscured`** (WCAG 2.4.11: centre and all four inset corners covered by a foreign
-element; partly covered is only counted — EPN's footer links under the cookie banner), **`focus-no-indicator`**
+element; partly covered is only counted — agency-site's footer links under the cookie banner), **`focus-no-indicator`**
 (`outline: none` and no `box-shadow`; transitions awaited first); iframes and `.cf-turnstile` ignored. **`forms`** —
 **`label-not-visible`** (placeholder, `aria-label` or an sr-only label alone), **`autocomplete-missing`** (identity
 fields by name/id/aria-label/type; `off` counts; WCAG 1.3.5), **`input-font-size`** (<16px, viewports ≤600 only — iOS
@@ -366,7 +368,7 @@ or the new `consent-selector` input): **`consent-no-reject`**, **`consent-reject
 on purpose, per family, in [`verify-homepage/README.md`](verify-homepage/README.md) → "UX families" (submit-time form
 behaviour, JS-driven animation, what happens after a consent click). **A trap found while building it:** a mobile
 (`isMobile`) Chromium context flags *every* layout-shift entry `hadRecentInput: true` (a shift 1.2s after load
-included), so the textbook "exclude `hadRecentInput`" CLS reading is 0 on every phone viewport — EPN's "mobile 0" in the
+included), so the textbook "exclude `hadRecentInput`" CLS reading is 0 on every phone viewport — agency-site's "mobile 0" in the
 review was very likely that; `motion` counts all entries because it dispatches no input. New files: `focus.mjs`,
 `forms.mjs`, `target.mjs`, `motion.mjs`, `consent.mjs`, `ux-page.mjs` (in-page helpers), `ux-report.mjs` (grouping +
 annotations, now shared with `affordance`) and ten selftest fixtures; `render-check.mjs`'s crash guard now reads every
@@ -377,11 +379,11 @@ browser, an unevaluable page and a missing `axe-core` as faults, and two pinned 
 transition wait flags GOOD's fading rings; `motion` must read the phone viewport). **Caller-visible:** nothing until
 a caller adds a family to `checks` — the default stays `render,nav`, every new input defaults to report-only, so the
 `v1` move newly-blocks nobody; `npm ci` now also installs `axe-core` (one more ~560 KB package, MPL-2.0, same version
-as `a11y-audit`'s lock). **Wiring:** epn-astro's `verify-render.yml` is the pilot, report-only, ahead of the sibling
+as `a11y-audit`'s lock). **Wiring:** agency-astro's `verify-render.yml` is the pilot, report-only, ahead of the sibling
 sites (DISCIPLINES §7).
 
 **v1.26.0** *(anchor `62ae3ec`; `v1` moved onto it 2026-10-06)* — `verify-homepage` gains **`checks: affordance`**, an opt-in interaction-affordance
-check, report-only until a caller sets the new input `fail-on-affordance: true`. On 2026-10-06 epn-astro's `/contact/`
+check, report-only until a caller sets the new input `fail-on-affordance: true`. On 2026-10-06 agency-astro's `/contact/`
 and `/employers/` shipped a consent checkbox whose words sat outside any `<label>` (clicking them did nothing), whose
 `aria-label` said something else than the words, and a submit button and checkbox with no `cursor: pointer`; pa11y/axe
 flag a missing label but not a label-in-name mismatch, and no gate in the fleet read computed `cursor`. In the same
@@ -402,12 +404,12 @@ and two fixtures; `scripts/selftest.mjs` gains the BAD page (every rule fires), 
 the shapes a naive check mis-reads), exit codes in both modes, independence from `fail-on-structure`, annotation
 content and cap, state restoration, and two stubbed-`playwright` fault legs; each assertion was mutation-checked (24 mutants, 22 killed;
 the two survivors are equivalent: a duplicated disabled-control guard, and a name taken from the `<label>` that
-contains its own text by construction). **Measured 2026-10-06:** a copy of epn-astro's pre-fix `/contact/` and
+contains its own text by construction). **Measured 2026-10-06:** a copy of agency-astro's pre-fix `/contact/` and
 `/employers/` markup and CSS fires `label-missing`, `label-in-name` and `cursor` on the consent checkbox and the
 submit button; the live fixed pages are clean on both forms, and report real `cursor` debt elsewhere on the page —
 the cookie banner's buttons and checkbox, and the mobile menu toggle `button#navToggle`, all `cursor: default`.
 **Caller-visible:** nothing until a caller adds `affordance` to `checks` — the default stays `render,nav`, and the new
-input defaults to `false`. The `v1` move newly-blocks nobody. **Wiring:** epn-astro's `verify-render.yml` is the pilot,
+input defaults to `false`. The `v1` move newly-blocks nobody. **Wiring:** agency-astro's `verify-render.yml` is the pilot,
 report-only (DISCIPLINES §7).
 
 **v1.25.1** — `a11y-audit`'s lock moves basic-ftp from 5.3.1 to 6.2.1. The Monday run of
@@ -471,7 +473,7 @@ did. Each self-test commits Greek-named files, asserts first that git prints the
 each leg is handed them (stubs that log their argv, argv-secret by its finding, `pull-tier` by its
 reason); 3 targeted mutants in `scan.mjs` and 2 in `tier.sh` each turn it red. **Caller-visible:** a
 diff touching a non-ASCII-named file is graded now, so a finding in one appears, and blocks if it is
-T0 or promoted. Measured over the 12 callers' local checkouts (2026-10-05): only prevedourougr
+T0 or promoted. Measured over the 12 callers' local checkouts (2026-10-05): only author-astro
 tracks non-ASCII code paths, two `.astro` pages graded by the T1 Astro/TS pack, and it promotes
 `argv-secret` alone, so the `v1` move newly-blocks nobody. No input changed.
 
@@ -486,7 +488,7 @@ v1.24.0, whose anchor stays as the feature commit's marker: do not move `v1` ont
 **v1.24.0** (shipped with v1.24.1; `v1` never pointed at it) — `test-suite` can run each PHPUnit test file alone: `isolate-files`,
 with its own `fail-on-isolation`. PHPUnit loads every test file before it runs any, so a file that
 needs a harness only another file requires passes in the full suite and under `--order-by=random`,
-and fails alone. On 2026-09-28, six epn-billing files and two epn-jobs files in `mvalasis/epn.one`
+and fails alone. On 2026-09-28, six agency-billing files and two agency-jobs files in `mvalasis/agency-wp`
 exited non-zero alone and 0 together, behind green enforcing jobs. After a green suite the action
 lists the files with `--list-test-files` and runs each one alone, naming every file that fails with
 its exit and its first defect line. A listing that names no file is a fault, not a pass, and so is
@@ -501,8 +503,8 @@ missing directory, a PHP override green and red, an `exit 137` override), each u
 `test-suite/README.md` §Offline self-test.
 
 **v1.23.0** — `form-protection` probes every `form-endpoints` entry that matches a form, not only
-the first. One form can front more than one gated endpoint: lampakia's `#checkout-form` places the
-order through `/api/checkout/create-order` and, from lampakia 1.0.83, sends the abandoned-cart ping
+the first. One form can front more than one gated endpoint: shop-site's `#checkout-form` places the
+order through `/api/checkout/create-order` and, from shop-site 1.0.83, sends the abandoned-cart ping
 through `/api/cart/track`, each behind its own Turnstile widget. Until now the first matching entry
 was the form's, and a later one was probed only by the pass for surfaces outside any form: without
 the form's hidden inputs or its widget's token field, with a false `widget-not-static` INFO on a
@@ -513,14 +515,14 @@ matching entry is a probe target of its form, in map order, and the form's sitek
 The page line counts forms and adds `· N endpoints` when a form maps more than one. An entry whose
 endpoint is not a URL gets an `endpoint-unknown` WARN that names it, and the form's other entries are
 still probed. **Caller-visible:** nothing for a form that one entry maps, which is every form of
-both callers today (epn-astro's two selectors never share a form; lampakia maps one), and the
+both callers today (agency-astro's two selectors never share a form; shop-site maps one), and the
 v1.22.0 fixtures pass unchanged. The new fixtures, and what turns them red: `form-protection/README.md`
 §Self-test. No input changed. Nothing newly blocks a current caller. Verified after the move:
-epn-astro's and lampakia-astro's form-protection reruns (both enforcing) downloaded 9933d83 and
-passed with their reports unchanged. A report-only dispatch on lampakia's `/checkout/` with both
+agency-astro's and shop-astro's form-protection reruns (both enforcing) downloaded 9933d83 and
+passed with their reports unchanged. A report-only dispatch on shop-site's `/checkout/` with both
 entries read `1 gated form(s) · 2 endpoints`: create-order refused both probes with 403
-`turnstile_failed`, and `/api/cart/track` answered 405, since the route ships with lampakia 1.0.83.
-Its line lands in lampakia after that deploy.
+`turnstile_failed`, and `/api/cart/track` answered 405, since the route ships with shop-site 1.0.83.
+Its line lands in shop-site after that deploy.
 
 **v1.22.0** — `a11y-audit` installs every
 package from a vendored lockfile and runs a Chrome checked against a SHA-256. v1.21.0 pinned
@@ -570,11 +572,11 @@ the pins to every `action.yml` default and the installer to the real assets (20 
 each turn it red), and `security-baseline-selftest.yml`'s `pinned-installs` job runs the action with
 a wrong digest end to end. **Caller-visible:** the same tool versions, each checked first; semgrep's
 dependencies no longer land in the runner's user site-packages. Nothing newly blocks. **Verified
-after the move** by re-runs that downloaded `c88c915`: luxairport-frontend's security-baseline as a
+after the move** by re-runs that downloaded `c88c915`: portal-mobile's security-baseline as a
 push (main) and as a pull_request (a Renovate PR), each installing all five tools verified against
 their pins, and each verdict identical to its v1.20.1 attempt (`critical: 0 · warnings: 7`, PASS);
 its deps-currency sweep, whose osv-scanner came through `../security-baseline` on a remote caller
-(PASS, no issue written); lampakia-astro's a11y-audit with `pa11y-ci@4.1.1` (162 packages, as with
+(PASS, no issue written); shop-astro's a11y-audit with `pa11y-ci@4.1.1` (162 packages, as with
 `@4`; 2/2 URLs passed).
 
 **v1.20.1** — `security-baseline` reads a range
@@ -605,9 +607,9 @@ each check's argv and env to its scanner's, logged by a `git` on `PATH`. v1.20.0
 all three, as do 6 targeted mutants; one, a walk's log without `--notes`, only the pin sees.
 **Measured before release** with v1.20.0's `scan.mjs` (then `v1`) and this one, the real gitleaks
 8.30.1 and trufflehog 3.95.6 offline, on the latest push of every branch the gate runs on for the 11
-callers (luxairportlu's `dev` too) and on the 7 open PRs: exit, report, walks and reads identical on
+callers (portal-wp's `dev` too) and on the 7 open PRs: exit, report, walks and reads identical on
 all 19, each PASS. Both checks also ran on the 838 push ranges the 11 callers' activity logs still
-resolve, and failed on none. **Cost on luxairportlu**, the largest caller: over its 79 resolvable
+resolve, and failed on none. **Cost on portal-wp**, the largest caller: over its 79 resolvable
 push ranges, gitleaks' check took a median of 9 ms (at most 14) and the walks' checks a median of 9
 ms (at most 65, on a range of 6 walks), beside a median of 204 ms for gitleaks' own run; on a
 125-commit range, 52 and 58 ms beside 265 ms (an idle laptop). **Caller-visible:** a range git
@@ -649,7 +651,7 @@ skew), each checked by the tokens and by an exact count of the keys gitleaks rep
 **Measured before release** with the real gitleaks 8.30.1 and trufflehog 3.95.6, v1.19.8's
 `scan.mjs` (then `v1`) and this one on the same checkout each time (semgrep and hadolint stubbed
 clean, SCA and the history legs off). (A) The last push of all 11 callers' `main` and of
-luxairportlu's `dev`, and the 4 open PRs, with trufflehog `--only-verified` as CI runs it and again
+portal-wp's `dev`, and the 4 open PRs, with trufflehog `--only-verified` as CI runs it and again
 offline: every verdict PASS. (B) The 20 pushes since each caller adopted the gate whose range held a
 merge with changes of its own, and (C) each of the 40 merges in the fleet's history that has any,
 pushed alone, with trufflehog offline and every candidate counted. All 92 runs give v1.19.8's exit
@@ -690,8 +692,8 @@ Its end-to-end fixture's diff finding now names HEAD, since git cannot place a m
 controls that fail when git or gitleaks stop reading the fork into the range; v1.19.7's `scan.mjs`
 fails it, as do 3 targeted mutants and a fixture without the skew. **Measured before release** with
 gitleaks 8.30.1 (trufflehog off: its code is v1.19.7's) and v1.19.6's, v1.19.7's and this
-`scan.mjs`, on the latest update of all 12 callers' `main` and luxairportlu's `dev`, and on the 4
-open PRs (prevedourougr #37 and #38, luxairport-frontend #24 and #95): every verdict PASS, every
+`scan.mjs`, on the latest update of all 12 callers' `main` and portal-wp's `dev`, and on the 4
+open PRs (author-astro #37 and #38, portal-mobile #24 and #95): every verdict PASS, every
 report the same lines in all three. Replayed over every range the callers recorded to 2026-09-26
 (1,757 branch updates and 85 `pull_request` ranges, 1,490 still in history), git's list held no base
 commit, so the cutoff has not yet reached a caller. **Caller-visible:** only past a clock skew, where
@@ -707,8 +709,8 @@ before the newest base commit it merged, and on a push a merged branch's dated b
 and after) and every `pull_request` run (its head, the base tip at run time) of the 11 callers, from
 each one's first run of the gate to 2026-09-25, replayed through the walk: 19 of 1,193 runs skipped
 commits, 19 of the 56 whose range held a merge, 85 skipped commits summed over them. Five commits
-that landed were walked by no run (luxairport-frontend 1, epn-astro 2, lampakia-astro 2); 18 more
-on luxairportlu cannot be judged, since its 2026-09-02 history rewrite hides the earlier runs. Now
+that landed were walked by no run (portal-mobile 1, agency-astro 2, shop-astro 2); 18 more
+on portal-wp cannot be judged, since its 2026-09-02 history rewrite hides the earlier runs. Now
 the range (`git rev-list --parents <base>..<head>`) is walked from every segment tip, the head and
 each in-range parent of an in-range merge (an octopus's too), each back to `git merge-base <base>
 <tip>`. A tip sharing no commit with the base (an unrelated history merged in) is walked to its
@@ -735,8 +737,8 @@ the range list as the test of "pre-existing"). Both are fixed, and each survivor
 merge shapes on the REAL trufflehog (base merged into a PR, a pushed merge, a pushed octopus) and
 reports every failure. v1.19.6's `scan.mjs` fails it, as do 7 targeted mutants. **Measured before
 release** with the real trufflehog 3.95.6 `--only-verified` and gitleaks 8.30.1, v1.19.6's and this
-`scan.mjs`, on the push shape of all 11 callers' `main` and luxairportlu's `dev`, and on the 4 open
-PRs: every verdict matches (PASS). The walks match except prevedourougr #37 and #38, where v1.19.6
+`scan.mjs`, on the push shape of all 11 callers' `main` and portal-wp's `dev`, and on the 4 open
+PRs: every verdict matches (PASS). The walks match except author-astro #37 and #38, where v1.19.6
 skips one PR commit each and this walks it (two walks). On the 19 recorded runs that skipped,
 replayed offline on the real binary, v1.19.6 skips exactly the 85 predicted commits and this none,
 walking nothing outside the range, with verdicts unchanged. Still not read by either scanner: what
@@ -771,8 +773,8 @@ gains `selftest-pr-shape.sh`, the same shape through the REAL trufflehog with mi
 fails unless the walk reaches the PR's commit and none of main's; v1.19.5 fails it, and so do the
 two near-misses (a walk from the test merge, and a walk without `--branch`). **Measured before
 release** with the real trufflehog 3.95.6 `--only-verified`, v1.19.5's and this `scan.mjs`: on
-the push shape of all 10 callers' `main`, both PASS; on the 4 open PRs (luxairport-frontend #24
-and #95, prevedourougr #37 and #38), v1.19.5 FAULTs and this PASSes. **Caller-visible:** PR runs
+the push shape of all 10 callers' `main`, both PASS; on the 4 open PRs (portal-mobile #24
+and #95, author-astro #37 and #38), v1.19.5 FAULTs and this PASSes. **Caller-visible:** PR runs
 get a verdict again. No input changed. On the measured state the `v1` move newly-blocks nobody.
 
 **v1.19.5** — `deps-currency` and
@@ -811,8 +813,8 @@ alone (no verdict, named). Over 3,360 stub env combinations, v1.19.4's and this 
 byte for byte in all 1,344 that looked and all 1,344 that already could not look, and differ in all
 672 newly could-not-look. **Measured before release** with the real v2.4.0 binary, both actions'
 old and new code on shallow clones of the 11 callers' `main` (every `deps-currency` and
-`security-baseline` caller): output byte-identical on all 11. hlektrologos-vlaves.gr and
-prevedourou-wp exit 128 with no lockfile and stay PASS; the rest exit 0 or 1. On 22 edge trees
+`security-baseline` caller): output byte-identical on all 11. store.example and
+author-wp exit 128 with no lockfile and stay PASS; the rest exit 0 or 1. On 22 edge trees
 they differ in the 7 where osv-scanner could not read the lockfile. That covers truncated or junk npm,
 bun, composer and pnpm lockfiles, a `bun.lockb` alone, a truncated lockfile beside an empty one,
 and a tracked path `.gitignore` covers. Valid lockfiles with no dependency (npm v1 and v3,
@@ -866,17 +868,17 @@ which is no verdict. **Known limit:** when every lockfile fails to parse (a trun
 `package-lock.json`; junk `bun.lock`, `composer.lock`, `pnpm-lock.yaml`), v2.4.0 exits 128 with
 nothing on stdout, as for a tree with none. Only its stderr (`Error during extraction`) differs, so
 that run still reads as a clean sweep, as it did before. **Measured before release:** eight
-repositories wire `deps-currency`. luxairportlu, lux-pm, epn-astro, lampakia-astro, prevedourougr
-and luxairport-frontend are report mode. ilektrologika-astro and poihtikesfones enforce. Four have a tracking issue open: lux-pm#4,
-epn-astro#9, lampakia-astro#56 and prevedourougr#35. Each one's last sweep, on 2026-09-21, reported
+repositories wire `deps-currency`. portal-wp, portal-pm, agency-astro, shop-astro, author-astro
+and portal-mobile are report mode. store-astro and verse-site enforce. Four have a tracking issue open: portal-pm#4,
+agency-astro#9, shop-astro#56 and author-astro#35. Each one's last sweep, on 2026-09-21, reported
 advisories (3, 16, 11 and 16 in the tree), which only a run that looked can report, so each still
 closes when a sweep that looked comes back clean. Every caller's lockfile has produced osv-scanner
 findings in some past sweep, so none is unreadable to it. Every auto-close in the fleet's history
 had a dependency change behind it. **Caller-visible:** only on a sweep in which osv-scanner could not
 look. The report says no verdict instead of PASS, and an open tracking issue gets a comment instead
 of being closed. Report-mode callers still exit 0. The two enforcing callers exit 1, which both
-workflow files already expect: poihtikesfones says an OSV API outage "reddens main", and
-ilektrologika-astro documents that it did not. No input changed. On the measured state the `v1`
+workflow files already expect: verse-site says an OSV API outage "reddens main", and
+store-astro documents that it did not. No input changed. On the measured state the `v1`
 move newly-blocks nobody.
 
 **v1.19.3** *(anchor `03d933b`, shipped with the v1.19.4 move; `v1` never pointed here)* — `test-suite` prints its job log
@@ -991,7 +993,7 @@ release** with semgrep 1.178.0, gitleaks 8.30.1 and trufflehog 3.95.6 against al
 `origin` heads: every leg looked on each caller's last push (diff scope) and over each full tree,
 hadolint aside (not installed for the rehearsal; its leg only warns for every caller). semgrep's
 per-file warnings (16 files in 4 callers) are listed, not faulted, and no caller file drew a
-per-file entry at level "error". A 40-commit diff of epn.one hit one registry stall (exit 2 after ~100 s, no output)
+per-file entry at level "error". A 40-commit diff of agency.example hit one registry stall (exit 2 after ~100 s, no output)
 that did not recur in three re-runs: the case that used to pass silently. **Caller-visible:** a
 leg that could not look is now in the report and, where it could have blocked, a FAULT (exit 1)
 instead of a PASS. A semgrep registry outage now reads as a red run; re-run it, or vendor the
@@ -1101,15 +1103,15 @@ refused (the case a missing guard fails on every expat); then the billion-laughs
 UTF-16 DOCTYPE a byte search cannot see, an external-DTD DOCTYPE and an HTML page by name;
 both caps at their boundary; and end to end, an index whose DOCTYPE child is dropped with a
 WARN while its real sibling is listed. Each of 8 targeted mutants turns it red.
-**Caller-visible:** nothing. The seven callers' six live sitemap URLs (epn.one ×2,
-hlektrologos-vlaves.gr, lampakia.gr, lux-airport.lu, prevedourou.gr) expand to byte-identical
+**Caller-visible:** nothing. The seven callers' six live sitemap URLs (agency.example ×2,
+store.example, shop.example, portal.example, author.example) expand to byte-identical
 URL lists under both versions: 5,668 URLs, zero WARNs (2026-09-25).
 
 **v1.16.0** — `security-baseline` prints its report to the **job log** as well as the step
 summary, and annotates every CRITICAL. The report went only to `$GITHUB_STEP_SUMMARY`, so
 `gh run view --log-failed` showed `Process completed with exit code 1` and nothing else, the
 check-run API's `output` was empty, and a private repo's summary needs a signed-in browser. On
-luxairportlu 739c623 (2026-09-23) a headless session learned that the gate blocked, never why,
+portal-wp 739c623 (2026-09-23) a headless session learned that the gate blocked, never why,
 and rebuilt gitleaks' `generic-api-key` rule by hand to find the two lookalikes. Now
 `scan.mjs` echoes the same report lines to stdout through `fs.writeSync`, byte-identical to the
 summary (which is unchanged; off Actions stdout is the only output, so nothing doubles),
@@ -1164,7 +1166,7 @@ in argv, that no curl inherits it, and that internal hops get a 0600 file in a 0
 Two end-to-end legs through `main()` prove the dir is gone after exit. The unfixed
 scripts fail 8 of those 13 checks, and each of 11 targeted mutants turns its own check
 red. **Caller-visible:** nothing. No input changed, and the six callers that pass a
-token (hlek, lampakia, prevedourou, epn-astro, epn.one, lux) need no edit.
+token (store, shop-site, author-site, agency-astro, agency.example, portal) need no edit.
 
 **v1.15.1** — `a11y-audit` keeps `verify-token` out of argv, out of its children's
 environment and out of world-readable files. The sitemap `curl` took the token as
@@ -1177,7 +1179,7 @@ that the crash guard's EXIT handler removes on every path. curl reads the header
 mode-600 file there (`-H @file`), the config is written there under `umask 077`, and
 `export -n` drops the variable from the children's environment; nothing downstream reads
 it, since the config is built from the shell variable. That is the shape of the fleet's
-`verify-homepage-t1.sh` v2.2 and lux's `smoke-rest.sh`. Token **scope** is unchanged:
+`verify-homepage-t1.sh` v2.2 and portal's `smoke-rest.sh`. Token **scope** is unchanged:
 the config pa11y-ci reads is byte-identical, so the header still rides only each audited
 URL's navigation request, and the sitemap curl still follows no redirect. A bash 3.2 bug
 on the same line is fixed too: with a `sitemap-url` and no token, `"${hdr[@]}"` on the
@@ -1209,7 +1211,7 @@ touched no pull input builds from the catalogue `actions/cache` restored, truste
 only on the cache's own evidence (the marker `mode: record` left after the last
 successful pull, ≤ 8 days old, fingerprint intact); content events, pull-input
 changes and every unknown pull. Measured 2026-09-21: the pull was 136 s of a
-393 s lampakia code push, 106 s of 242 s on epn-astro. And `latin-urls`: the ASCII page-URL gate the fleet's pre-push hook ran on a
+393 s shop-site code push, 106 s of 242 s on agency-astro. And `latin-urls`: the ASCII page-URL gate the fleet's pre-push hook ran on a
 LOCAL `bun run build` (src/pages directories, dist/ page paths, pulled product
 slugs), taken where the build already happens — the Astro deploy job, after
 `astro build`, before wrangler. A caller whose `deploy.yml` carries the step tells
@@ -1227,7 +1229,7 @@ happens to find nothing would otherwise CLOSE the issue and declare a site
 verified when 99% of it was never fetched, which is the same defect pointing the
 quieter way.
 
-From `creme-ypsilon/lampakia-astro` run `33382684973`: `48 checked | 10 fatal`
+From `creme-ypsilon/shop-astro` run `33382684973`: `48 checked | 10 fatal`
 against ten URLs that all return 200, because the sitemap yielded 18 pages
 instead of 1824 and `[ "$N" -gt 0 ]` was satisfied.
 
@@ -1307,7 +1309,7 @@ repos moved from the personal account `mvalasis` into the org `creme-ypsilon`;
 account owned everything — so from the moment of the split every
 `mvalasis/ci-actions/<action>@v1` ref inside an org-owned caller scanned as an
 unpinned **third-party** action: `deps-currency` would have gone 2 → 6 rows on
-`lampakia-astro` and 2 → 5 on `prevedourougr` at the next Monday cron.
+`shop-astro` and 2 → 5 on `author-astro` at the next Monday cron.
 `security-baseline` was spared that symptom only by a SECOND defect: its `uses:`
 pattern could not match a three-segment ref at all (below), so all **32** of our
 own refs across the six migrated callers stayed **invisible** rather than
@@ -1333,7 +1335,7 @@ subdirectory, not two path components — and `gha-unpinned-third-party-action`'
 a second `/`, a three-segment ref never reached the `@` and was never tested for
 a SHA pin at all: not exempt, **invisible**, from the day the rule shipped in
 v1.3.0. That silently unflagged `gradle/actions/setup-gradle@v4` at
-`mvalasis/luxairport-frontend` `.github/workflows/e2e.yml:76` — a genuine
+`mvalasis/portal-mobile` `.github/workflows/e2e.yml:76` — a genuine
 third-party action on a mutable tag — for the rule's **entire life**: the ref
 landed 2026-06-24 (363dde6), five days *before* the rule that was supposed to
 catch it, so there is no window in which it was ever seen. The widened pattern and
@@ -1374,12 +1376,12 @@ and null is a legitimate value"** — the shape a consumer schema writes as
 `z.number().nullable()`, *nullable but not optional*, where an outright key
 omission fails its parse while null is expected. Both existing tiers mis-model
 it, and the failure is asymmetric: `optional` fires `optional-null` on **every
-healthy run** (a full-catalogue probe found lampakia's `sale_cents` null on
+healthy run** (a full-catalogue probe found shop-site's `sale_cents` null on
 **1712 / 1712** live products — a weekly WARN nobody can action, which trains the
 gate to be ignored), while the `types`-only workaround callers were using
 type-checks a non-null value but catches **neither the null nor the omission**,
 leaving the field silently unchecked for presence. That was live exposure, not a
-hypothetical: lampakia's `sale_cents` / `stock_qty` / `image` are hard-required
+hypothetical: shop-site's `sale_cents` / `stock_qty` / `image` are hard-required
 by its content-collection schema, so the backend could have dropped any of them
 with the ENFORCING gate green and the break surfacing as a failed Zod parse
 mid-content-pull. An absent key now reports under the **existing**
@@ -1390,29 +1392,29 @@ type-graded via `types`. `optional-null` is suppressed for any path also declare
 contradicts itself by naming a path in both. **Additive and verdict-neutral:** a
 manifest without the key is graded identically, asserted in `selftest.mjs` and
 verified empirically by running the old and new engines over both live callers
-(`lampakia-astro`, `prevedourougr`) for **byte-identical** reports. Twelve new
+(`shop-astro`, `author-astro`) for **byte-identical** reports. Twelve new
 self-test assertions, each mutation-checked against a deliberately broken engine.
 Picking the tier is the part that goes wrong — see contract-check's README
 ["Which presence tier?"](contract-check/README.md#which-presence-tier), including
-why *over*-tiering a field the consumer tolerates (lampakia's `short`) is its own
+why *over*-tiering a field the consumer tolerates (shop-site's `short`) is its own
 false block.
 **v1.8.0** — `verify-homepage` **self-diagnosing landmark resolution** (2026-07-30).
 A landmark verdict named the *selector* and nothing else, which cost a month:
-lampakia's weekly run reported `collapsed landmark footer (0-height)` at desktop
+shop-site's weekly run reported `collapsed landmark footer (0-height)` at desktop
 + laptop, PASS at mobile, from 2026-07-01 to 07-30, and nothing in that message
 said the flagged element was a mobile drawer's chrome `<footer>` (first in
 document order) rather than the site footer. Landmarks resolve with
 `document.querySelector` — first match wins — and at ≥1024px the drawer's
 `lg:hidden` ancestor went `display:none`, collapsing the descendant's rect to
 `0×0` while the descendant's **own** computed display stayed `block`, so it tripped
-`display !== 'none' && h <= 0`. Fixed at the source in lampakia (e2ff769, drawer
+`display !== 'none' && h <= 0`. Fixed at the source in shop-site (e2ff769, drawer
 chrome → `<div>`); fixed *here* so the next one is a two-minute read. Landmark
 findings now carry (1) the element the selector resolved to, (2) the `display:none`
 ancestor that is the actual cause, or the drawer/blockquote/article container it is
 nested in, (3) the match count and the runner-up match that actually renders. The
 **overlap** path gets the same annotation and needs it more — there an ambiguous
 selector yields a *false FAIL* (`main ∩ footer` when `footer` resolved to a
-`<blockquote><footer>` citation nested inside main; prevedourou.gr is one populated
+`<blockquote><footer>` citation nested inside main; author.example is one populated
 `author` field away from exactly that, gate ENFORCING). A run that saw an
 ambiguous resolution also prints one advisory block **before the verdict, on PASS
 too** — the regression signal the scoped-selector callers were structurally unable
@@ -1473,7 +1475,7 @@ T2→T1, **v1.6.2**/**v1.6.1** `test-suite` bun-native count parsing + bun PM
 detection.
 **v1.6.0** — NEW action **`form-protection`**: bot-gate enforced-END-TO-END gate
 (the DISCIPLINES.md §Security "no-op class" — a test/placeholder sitekey shipped to
-prod, or a server that skip-verifies the token; both shipped silently on EPN 2026-06).
+prod, or a server that skip-verifies the token; both shipped silently on agency-site 2026-06).
 Per wired form page: CRITICAL `sitekey-real` (missing/empty/known-test `data-sitekey`;
 built-in Turnstile `1x/2x/3x` + `0x000…0`, reCAPTCHA `6LeIxAcT…`, hCaptcha test keys;
 client-rendered widgets classified via the inline-script sitekey literal) + CRITICAL
@@ -1482,19 +1484,19 @@ map takes `mode=json token=<field> expect=<reject-signature>` so a field-validat
 4xx can't mask a skip-verifying JSON endpoint — probes send a minimal body, read-safe
 by design). Offline selftest incl. a local-http-server e2e of the real CLI + exit
 codes. **Purely additive** — no existing action or caller changes, so the `v1` move
-newly-blocks nobody. First callers (report-mode): epn-astro contact+employers,
-lampakia-astro checkout.
+newly-blocks nobody. First callers (report-mode): agency-astro contact+employers,
+shop-astro checkout.
 **v1.5.0** — NEW action **`verify-homepage`**: multi-viewport structure/render +
 nav-inventory gate (Playwright/Chromium) + the canonical copy of the per-repo
 `verify-homepage-t1.sh` link crawl (`checks: links`). Ships with a live-smoke
-selftest workflow; validated locally against lampakia (nav 6-in-order, 4 clean
+selftest workflow; validated locally against shop-site (nav 6-in-order, 4 clean
 viewports, 24-link T1 green). **Purely additive** — no existing action or
 caller changes, so the `v1` move newly-blocks nobody.
 **v1.4.7** — docs only: `test-suite`
-gitignored-phar `test-command` override note (WP-on-hulk repos; no action-behavior change).
+gitignored-phar `test-command` override note (WP-on-shared-host repos; no action-behavior change).
 **v1.4.6** — `security-baseline` now catches the
 **laundered CWE-209** error-detail shapes the inline accessor-grep MISSES (a 2026-06-30 dataflow
-re-audit of epn-billing/lux-main/hlektrologos found real public-unauth leaks reported "clean"
+re-audit of agency-billing/portal-wp/store-site found real public-unauth leaks reported "clean"
 because the detail is routed through an intermediate object/array/redirect before the sink). Four
 new vendored WP/PHP rules under a **separate** `wp-rest-error-detail-laundered` **T1** id (so
 promoting the inline `wp-rest-error-detail` does not auto-promote — and possibly newly-block on —
@@ -1523,8 +1525,8 @@ caught (`getLine()`, already named in the rule message, is now matched too). Bac
 same `wp-rest-error-detail` **T1** id, so the `@v1` move newly-blocks nobody. Also adds a separate
 **T2 advisory** `wp-rest-wp-error-detail` for `WP_Error::get_error_message()` reaching those sinks —
 **never promotable**, since that string is usually the *intended* client-facing message (folding it
-into the promotable T1 rule would risk false CRITICALs). The EPN custom plugins leak via exactly
-this AJAX pattern (a companion task fixes the EPN code); the clean WP repos can promote
+into the promotable T1 rule would risk false CRITICALs). The agency-site custom plugins leak via exactly
+this AJAX pattern (a companion task fixes the agency-site code); the clean WP repos can promote
 `wp-rest-error-detail` once released. **v1.4.3** — `security-baseline` hardened the `hadolint`
 install (`curl -f` fail-closed + a post-install `--version` smoke check, mirroring the v1.4.2 osv
 fix). **v1.4.2** — **critical osv-scanner
@@ -1535,12 +1537,12 @@ dropped the version from its release-asset filename — the URL 404'd, `curl -sS
 **skipped → false clean, fleet-wide**. Fixed: unversioned asset name (version
 still pinned by the release tag), `curl -fsSL` so a missing asset fails the step
 red, + an `osv-scanner --version` smoke check. Surfaced by the `deps-currency`
-lux-pm pilot (osv.dev had 6 advisories / 4 ≥HIGH for its phpspreadsheet, gate
+portal-pm pilot (osv.dev had 6 advisories / 4 ≥HIGH for its phpspreadsheet, gate
 reported 0). **v1.4.1** — `deps-currency`'s
 unpinned-action scan now excludes the repo's **own org** (`mvalasis/*`) as
 first-party (it was flagging the fleet's own `mvalasis/ci-actions@v1` callers,
 which are deliberately floating-tag-pinned by policy — pure noise on every
-caller; surfaced by the EPN pilot). *(Historical, and **superseded by v1.10.0**
+caller; surfaced by the agency-site pilot). *(Historical, and **superseded by v1.10.0**
 — do not read it as current behaviour: "own org" here meant the **caller's**
 owner, which stopped being the action's owner at the 2026-08 split. First-party
 is now an owner **set**.)* **v1.4.0** — three NEW actions for the
@@ -1739,6 +1741,9 @@ commit exists. Install the hooks once per clone:
 - **Known debt, shrink-only.** Hits that predate the scan are in `.identifier-baseline` as
   `sha256(path NUL line)`. Editing such a line makes it a new hit; a line that is gone fails the run
   until `--prune-baseline` drops it. Never `--write-baseline` to turn a red run green.
+- **Live self-tests take their target from a secret.** `SELFTEST_SHOP_HOST`, `SELFTEST_FORM_HOST`,
+  `SELFTEST_FORM_ENDPOINTS` and `SELFTEST_LINK_HOST` are repository secrets, never a literal in a workflow: a
+  secret is masked in the public run log, and an unset one fails the job's first step by name.
 
 ## `linkcheck` — full-site broken-link / image / outbound crawl
 
@@ -1791,7 +1796,7 @@ jobs:
 
 ### The crawl-size floor — a collapsed crawl is not a verdict
 
-Added **v1.13.0**, from `creme-ypsilon/lampakia-astro` run `33382684973`
+Added **v1.13.0**, from `creme-ypsilon/shop-astro` run `33382684973`
 (2026-08-31). That scheduled run reported `48 checked | 10 fatal` → FAIL and
 named ten `/katigoria/…` URLs as broken. Every one of them returns 200. The
 next full run crawled 1824 pages / 5113 links with **0 fatal**. The tell was
@@ -1961,9 +1966,9 @@ advisory. Also carries the **one canonical copy** of the per-repo
 The browser matrix is the costly tier — wire it on the **weekly schedule +
 manual dispatch only, never per-push** (a standalone `verify-render.yml` per
 caller). Report-mode-first (`fail-on-structure: false`), then flip to BLOCK once
-clean. Wired 2026-06-29; status as of 2026-07-30: **ENFORCING** — epn-astro
-(pilot), lampakia-astro, hlektrologos, prevedourougr (the last three flipped
-2026-07-07); **report-only** — lux-main + lux-dev (responsive debt outstanding).
+clean. Wired 2026-06-29; status as of 2026-07-30: **ENFORCING** — agency-astro
+(pilot), shop-astro, store-site, author-astro (the last three flipped
+2026-07-07); **report-only** — portal-wp + portal-wp-staging (responsive debt outstanding).
 
 Opt-in **`checks: affordance`** (v1.26.0) adds the interaction-affordance check — checkbox/radio labelled,
 label-in-name (WCAG 2.5.3), a real click on the label text toggles it, computed `cursor: pointer` on
@@ -2058,7 +2063,7 @@ and before the build, on the workflow's own branch events:
 - uses: creme-ypsilon/ci-actions/verify-signature@v1
   with:
     allowed-signers: |
-      manos namespaces="git" ssh-ed25519 AAAA…
+      alice namespaces="git" ssh-ed25519 AAAA…
 ```
 
 Keep the list inline. Read from a variable, a secret or a tracked file, it is back within reach of
@@ -2088,9 +2093,9 @@ the deploy branch. Two of those shapes are refused here: a push that replaced hi
 (`github.event.forced`; exit 1 whoever signed the tip — a deploy's tip must be a fast-forward of what was
 there), and a checkout on another commit than `github.sha` (a dispatch's `ref` input would verify one
 commit and build another; exit 2, naming both). The fast-forward of a sideways signed commit is the
-caller's to refuse, with a check that the tip contains what is deployed: lampakia's `deploy.yml` fails
+caller's to refuse, with a check that the tip contains what is deployed: shop-site's `deploy.yml` fails
 when the commit production serves (`/version.txt`) is newer on `main` than the one it builds, and
-luxairportlu `dev`'s `deploy-kinsta.yml` has a `Refuse a rollback` step over its live marker.
+portal-wp `dev`'s `deploy-kinsta.yml` has a `Refuse a rollback` step over its live marker.
 
 **Self-test:** `bash verify-signature/scripts/selftest.sh` (real git and `ssh-keygen`, throwaway keys;
 since v1.32.0 the force-push, `event.forced: false`, an unsigned force-push, the checkout mismatch and
@@ -2109,11 +2114,11 @@ that carries the step:
    routes (`[slug]`, `[...path]`) are literal and allowed;
 2. every file path under `dist` is ASCII — `uploads-exclude`
    (`/wp-content/uploads/`) is exempt, those are downloads, not page URLs;
-3. every entry under `products-dir` (`src/content/products`, lampakia shape) is
+3. every entry under `products-dir` (`src/content/products`, shop-site shape) is
    `[a-zA-Z0-9._-]` with no `%` — skipped when the directory is absent.
 
 `greek-urls-ok: 'true'` exempts 1 + 2 for a site whose page slugs are
-deliberately Greek (prevedourougr); 3 still runs — a bad product slug 404s
+deliberately Greek (author-astro); 3 still runs — a bad product slug 404s
 regardless of policy.
 
 ```yaml
@@ -2123,7 +2128,7 @@ regardless of policy.
       - name: Latin URLs (ASCII page-URL gate)
         uses: creme-ypsilon/ci-actions/latin-urls@v1
         # with:
-        #   greek-urls-ok: 'true'   # prevedourougr only
+        #   greek-urls-ok: 'true'   # author-astro only
 
       - name: Deploy to Cloudflare Pages
         uses: cloudflare/wrangler-action@…

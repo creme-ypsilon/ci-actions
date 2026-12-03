@@ -10,7 +10,7 @@ import { load } from 'cheerio';
 export const SEV = { CRIT: 'critical', WARN: 'warn', INFO: 'info', OK: 'ok' };
 
 // T0 — the only checks born CRITICAL. Each is binary, config-free, locale-independent,
-// always-a-real-defect, and verified-passing on the two enforcing callers (epn, lampakia).
+// always-a-real-defect, and verified-passing on the two enforcing callers (agency-site, shop-site).
 export const T0_CHECKS = new Set(['http-200', 'title-present', 'h1-present']);
 
 // T1 — clean today, real defects, but not safe to assert fleet-wide without per-site

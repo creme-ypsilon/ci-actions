@@ -232,7 +232,7 @@ function finish(code) {
     const byEndpoint = new Map();
     for (const s of surfaces) {
       // fields is part of the key: two forms can share an endpoint but carry
-      // different routing discriminators (epn contact vs employer formType).
+      // different routing discriminators (agency-site contact vs employer formType).
       const key = `${s.endpoint} ${s.mode} ${s.tokenField} ${s.expect} ${JSON.stringify(s.fields || {})}`;
       if (!byEndpoint.has(key)) byEndpoint.set(key, { ...s, forms: [] });
       byEndpoint.get(key).forms.push(`${s.form} @ ${s.page}`);

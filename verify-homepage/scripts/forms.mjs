@@ -1,6 +1,6 @@
 // verify-homepage `forms` check — is the form usable before it is submitted? (opt-in, v1.27.0)
 //
-// The gap it closes (EPN, 2026-10-06 UI/UX review): /contact/ shipped name / e-mail / question fields
+// The gap it closes (agency-site, 2026-10-06 UI/UX review): /contact/ shipped name / e-mail / question fields
 // with a placeholder and an aria-label but no visible <label>, no `autocomplete` (WCAG 1.3.5, AA), a 15.2px
 // font on every input (iOS Safari zooms the page on focus below 16px) and three required fields with no
 // sign that they were required. axe's `label` rule passes on an aria-label, `autocomplete-valid` only

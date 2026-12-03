@@ -26,7 +26,7 @@ name: linkcheck engine self-test
 # THE COLLAPSED PASS (3b) IS AN A/B AGAINST PASS 4. Both crawl the same one-page
 # clean fixture; only the baseline file differs. So a broken floor does not make 3b
 # fail quietly — it makes 3b CLOSE the issue, which is the exact production defect:
-# lampakia-astro run 33382684973 fetched 18 of ~1824 pages and published a verdict
+# shop-astro run 33382684973 fetched 18 of ~1824 pages and published a verdict
 # about the whole site. It reported `broken` that day; had the 18 been clean it
 # would have closed the tracking issue and declared the site verified.
 # The `unset` pass is the load-bearing one, and this is MEASURED, not argued. Run
@@ -275,7 +275,7 @@ jobs:
       # difference is the baseline file this step writes first — so if the floor is
       # not working, this pass does what pass 4 does: CLOSES the issue.
       #
-      # That is the dangerous direction of the 2026-09-06 lampakia-astro class. Run
+      # That is the dangerous direction of the 2026-09-06 shop-astro class. Run
       # 33382684973 crawled 18 of ~1824 pages and reported `broken`, naming ten URLs
       # that all return 200. Had those 18 pages been link-clean it would have
       # reported `clean` and closed the tracking issue, declaring a site verified

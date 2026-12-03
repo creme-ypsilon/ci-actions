@@ -227,7 +227,7 @@ carry no integrity. `wp-admin/`, `wp-includes/`, `vendor/`, `node_modules/`, `di
 
 **The `actions/*` and `github/*` exemption stays** (decided in v1.30.0): those owners keep their
 tags, and `gha-unpinned-action` stays a promotable WARN, so `actions/checkout@v6` is per contract. A
-caller who wants full SHA pins, as luxairportlu does, enforces that itself.
+caller who wants full SHA pins, as portal-wp does, enforces that itself.
 
 ## When a scanner cannot look — FAULT, not PASS
 
@@ -325,8 +325,8 @@ the newest base commit it merged, and on a push a merged branch's commits dated 
 Replayed from GitHub's activity log and run history on the 11 callers, from each one's first run of
 the gate to 2026-09-25 (652 pushes, 541 `pull_request` runs), 19 runs skipped commits: 19 of the 56
 whose range held a merge, 85 skipped commits summed over those runs. Five commits that landed were
-walked by no run at all (luxairport-frontend 1, epn-astro 2, lampakia-astro 2), and 18 more on
-luxairportlu, where the 2026-09-02 history rewrite hides whether their earlier versions were.
+walked by no run at all (portal-mobile 1, agency-astro 2, shop-astro 2), and 18 more on
+portal-wp, where the 2026-09-02 history rewrite hides whether their earlier versions were.
 
 The range is `git rev-list --parents <base>..<head>`, and its segment tips are the head plus every
 in-range parent of an in-range merge, an octopus merge's included. Each tip is walked back to where
@@ -373,7 +373,7 @@ gitleaks 8.30.1 and trufflehog 3.95.6, beside a control commit both reported.
 113 merge commits; 76 of them were made after the caller adopted the gate. `git show --remerge-diff`
 prints what a merge changed against git's own merge of its parents. It is non-empty for 30 of the
 76, 25 of them add lines, and 17 add lines that neither parent's copy of the file holds: 673 lines
-on 5 callers (epn.one 6 merges, luxairportlu 5, luxairport-frontend 4, epn-astro 1, lampakia-astro
+on 5 callers (agency.example 6 merges, portal-wp 5, portal-mobile 4, agency-astro 1, shop-astro
 1). They are PHP, workflow, test and API-doc lines, not only lockfiles. Read by both real scanners,
 the own changes of all 40 merges in the fleet's history that have any hold no finding (the
 unverified trufflehog results included). So the gap had carried nothing, but it was open on one
@@ -471,7 +471,7 @@ the scanner runs all the same, and what it read before git died stands. As each 
 - **Pinned.** `selftest-pr-shape.sh` runs both real scanners behind a `git` that logs every `git
   log`, and fails unless each check has its scanner's argv and env. A `gitleaks-version` or
   `trufflehog-version` bump that changes how the scanner runs its log fails there.
-- **Cost.** On luxairportlu, the largest caller, over the 79 push ranges its activity log still
+- **Cost.** On portal-wp, the largest caller, over the 79 push ranges its activity log still
   resolves (2026-09-26; a median of 1 commit, at most 33), gitleaks' check took a median of 9 ms and
   at most 14 ms, beside a median of 204 ms for gitleaks' own run on the same range. The walks'
   checks took together a median of 9 ms and at most 65 ms, on a range of 6 walks; trufflehog's own
@@ -523,7 +523,7 @@ carries a stable `metadata.checkId`, and is **FP-disciplined** against the real 
   segments** (`gradle/actions/setup-gradle@v4` is one action, not two path components); the
   original pattern stopped at `owner/repo@`, so every three-segment ref was **invisible** — a false
   NEGATIVE that silently unflagged a genuine mutable-tag third-party action in
-  `luxairport-frontend`. Fixed; the `actions/*` and `github/*` exemptions now cover their
+  `portal-mobile`. Fixed; the `actions/*` and `github/*` exemptions now cover their
   three-segment forms too (`github/codeql-action/analyze@v3`).
 
 ### First-party ownership (why the rule flags your own actions, and what removes them)
@@ -548,12 +548,12 @@ unparseable owner, empty owner set — **keeps** the finding: a spurious warning
 silently dropped supply-chain finding defeats the rule.
 
 The packs already surface **real findings** the old gate missed — e.g. exception detail leaked in
-hlek-headless REST 500s (`wp-rest-error-detail`), a request-derived `fetch` in lampakia's
+store-headless REST 500s (`wp-rest-error-detail`), a request-derived `fetch` in shop-site's
 newsletter route (`ts-ssrf`), and the fleet's unpinned `webfactory/ssh-agent` / `wrangler-action`
 / `pnpm/action-setup` — joined in v1.10.0 by `gradle/actions/setup-gradle@v4` in
-`luxairport-frontend`, which the pre-v1.10.0 two-segment pattern could not see at all
+`portal-mobile`, which the pre-v1.10.0 two-segment pattern could not see at all
 (`gha-unpinned-action`) — all as **WARN**. A 2026-06-30 dataflow re-audit of
-lux-main found two **laundered** CWE-209 leaks the plain accessor-grep called clean —
+portal-wp found two **laundered** CWE-209 leaks the plain accessor-grep called clean —
 `array_merge($payload, $err->get_error_data())` normalized into a REST 502 (flight-confirm), and a
 provider `error_description` reflected via `add_query_arg`/`wp_safe_redirect` on the public `/login/`
 page — now caught by **`wp-rest-error-detail-laundered`** (see §Honest limits for the four shapes).
@@ -688,9 +688,9 @@ fleet shipped it twice: a CF7 proxy gate, then a second plugin's namespace gate.
   so in the scanner notes. Still read from the checkout: `.semgrepignore` (flagged when it changes, not
   bypassed — semgrep names the paths it skipped only under `--verbose`, which the legs' `--quiet`
   excludes) and `osv-scanner.toml` (its leg is WARN-tier). The fleet on 2026-11-04: no checkout root
-  holds a `.gitleaks.toml`; `gitleaks:allow` appears in epn.one (one test file) and luxairport-frontend
-  (docs), `.gitleaksignore` in ci-actions, lampakia-astro, luxairportlu `dev` (39 entries) and
-  luxairport-frontend — all in their bases, so no diff run newly reports one.
+  holds a `.gitleaks.toml`; `gitleaks:allow` appears in agency.example (one test file) and portal-mobile
+  (docs), `.gitleaksignore` in ci-actions, shop-astro, portal-wp `dev` (39 entries) and
+  portal-mobile — all in their bases, so no diff run newly reports one.
 - **gitleaks' range lists base commits past a clock skew; what it finds there is history (v1.19.8).**
   `--log-opts <base>..HEAD` is `git log`'s range, and git stops walking the base's side once that
   side is dated older than everything left on the head's, so it can list commits the base holds.

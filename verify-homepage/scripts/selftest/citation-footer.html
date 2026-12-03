@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>fixture — a citation footer shadows the site footer</title>
 <!--
-  THE prevedourou.gr SHAPE, and the reason the drawer case is not a one-off: the
+  THE author.example SHAPE, and the reason the drawer case is not a one-off: the
   shadowing element does not have to be drawer chrome. `<blockquote><footer>` is
   the spec-sanctioned way to attribute a quotation (HTML-AAM does NOT map a
   nested <footer> to the contentinfo landmark, so this markup is CORRECT — it is
@@ -14,7 +14,7 @@
 
   Result: `querySelector('footer')` resolves to a citation footer inside a hidden
   list item — 0-height, ancestor display:none, three matches. Live check
-  2026-07-30: prevedourou.gr ships this list with `landmarks: ["header","main#main",
+  2026-07-30: author.example ships this list with `landmarks: ["header","main#main",
   "footer"]` and an ENFORCING gate; all 23 quotes currently have an empty
   `author`, so the <footer> never renders. One populated author field arms it.
 -->

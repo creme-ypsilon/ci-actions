@@ -83,11 +83,11 @@ async function httpBad() {
   // (rn-cleartext-http). Excluding rules/selftest/ instead would drop every fixture finding,
   // the smoke's only proof that the vendored packs load through scan.mjs.
   // ruleid: ts-cleartext-http-fetch
-  return fetch('http://api.lux-airport.lu/flights'); // nosemgrep: typescript.react.security.react-insecure-request.react-insecure-request
+  return fetch('http://api.portal.example/flights'); // nosemgrep: typescript.react.security.react-insecure-request.react-insecure-request
 }
 async function httpOk() {
   // ok: ts-cleartext-http-fetch
-  return fetch('https://api.lux-airport.lu/flights');
+  return fetch('https://api.portal.example/flights');
 }
 
 // ---- ts-secret-in-log ----
@@ -117,5 +117,5 @@ function corsBad(h: Headers) {
 }
 function corsOk(h: Headers) {
   // ok: ts-cors-wildcard
-  h.set('Access-Control-Allow-Origin', 'https://www.lampakia.gr');
+  h.set('Access-Control-Allow-Origin', 'https://www.shop.example');
 }

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>affordance fixture — SMOOTH SCROLL</title>
-<!-- The EPN shape of 2026-10-07: `scroll-behavior: smooth` on the root and a fixed header. The
+<!-- The agency-site shape of 2026-10-07: `scroll-behavior: smooth` on the root and a fixed header. The
      page has been scrolled (by the render check, a reload, the user) so the consent label sits UNDER the
      header, so a probe that scrolls and hit-tests in the same tick (a smooth
      scroll has not moved yet) reads the header and reports a cover that no user sees once the page has
@@ -22,7 +22,7 @@
 <body>
 <header>Fixed header</header>
 <main>
-  <div class="top"><label class="epn-consent-label"><input type="checkbox" name="your-consent"> <span>I consent to storing my details solely for answering this message.</span></label></div>
+  <div class="top"><label class="site-consent-label"><input type="checkbox" name="your-consent"> <span>I consent to storing my details solely for answering this message.</span></label></div>
   <div class="spacer"></div>
 </main>
 <script>scrollTo({ top: 920, behavior: 'instant' });</script>

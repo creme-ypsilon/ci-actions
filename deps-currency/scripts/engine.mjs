@@ -186,10 +186,10 @@ export function filterByFloor(findings, floor) {
 // the CALLER". That held only while one account owned everything. Then 11 repos moved from
 // the personal account `mvalasis` into the org `creme-ypsilon` and `mvalasis/ci-actions`
 // did NOT move, so on every org-owned caller each `mvalasis/ci-actions/<action>@v1` ref
-// started reading as an unpinned THIRD-PARTY action: lampakia-astro 2 → 6 rows,
-// prevedourougr 2 → 5. WARN-tier, so nothing blocked — but `issueDecision` returns 'close'
-// only when `unpinnedCount === 0`, so the tracking issues (lampakia-astro#41,
-// prevedourougr#28) would have become impossible to EVER close, and a tracking issue that
+// started reading as an unpinned THIRD-PARTY action: shop-astro 2 → 6 rows,
+// author-astro 2 → 5. WARN-tier, so nothing blocked — but `issueDecision` returns 'close'
+// only when `unpinnedCount === 0`, so the tracking issues (shop-astro#41,
+// author-astro#28) would have become impossible to EVER close, and a tracking issue that
 // can never close is a signal everyone learns to ignore. First-party is now the UNION of
 // caller owner ∪ action owner ∪ caller-declared extras (see `resolveFirstPartyOwners`).
 // A bare string is still accepted so existing call sites keep working.
@@ -216,7 +216,7 @@ export function normalizeOwners(spec) {
 }
 
 // Resolve the first-party owner set per the ownership-split contract — the union of:
-//   (a) the CALLER's owner — from `github.repository` (e.g. `creme-ypsilon/lampakia-astro`)
+//   (a) the CALLER's owner — from `github.repository` (e.g. `creme-ypsilon/shop-astro`)
 //   (b) the ACTION's own owner — from `github.action_repository` (e.g. `creme-ypsilon/ci-actions`).
 //       This is the part that fixes the split. It is EMPTY for a local `./` invocation, and an
 //       empty value must contribute NOTHING (never an `''` owner) — the set then correctly

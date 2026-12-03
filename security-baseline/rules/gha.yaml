@@ -13,7 +13,7 @@ rules:
   # setup-gradle@v4` is one action in a subdirectory, not two path components. The original pattern
   # stopped at `owner/repo@`, and since `[A-Za-z0-9._-]` cannot consume a second `/`, a three-segment
   # ref never reached the `@` at all: it was not exempted, it was INVISIBLE. That silently unflagged
-  # `gradle/actions/setup-gradle@v4` in luxairport-frontend — a genuine third-party action on a
+  # `gradle/actions/setup-gradle@v4` in portal-mobile — a genuine third-party action on a
   # mutable tag, in a workflow that handles secrets — for the whole life of the rule. `(?:/…)*` below
   # is that false NEGATIVE closed; the `(?!actions/)`/`(?!github/)` exemptions are unchanged and now
   # also cover the three-segment forms of those (e.g. `github/codeql-action/analyze@v3`).

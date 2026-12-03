@@ -13,7 +13,7 @@ DECISION, not a gate: action.yml owns what to do with it.
 run that produced a real verdict on a non-collapsed crawl, so a collapsed run
 can never poison the median it is judged against.
 
-WHY THIS EXISTS (2026-09-06, from creme-ypsilon/lampakia-astro run 33382684973)
+WHY THIS EXISTS (2026-09-06, from creme-ypsilon/shop-astro run 33382684973)
 ------------------------------------------------------------------------------
 That scheduled run reported `48 checked | 10 fatal` → FAIL, and named ten
 `/katigoria/…` URLs as broken. The site was fine: every one of them returns 200,

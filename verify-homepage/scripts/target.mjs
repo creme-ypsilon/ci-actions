@@ -1,10 +1,10 @@
 // verify-homepage `target` check — can a finger or a pointer hit it? (opt-in, v1.27.0)
 //
 // WCAG 2.5.8 Target Size (Minimum, AA, new in 2.2): a pointer target is at least 24×24 CSS px, or has
-// enough free space around it. The gap it closes (EPN, 2026-10-06 UI/UX review): `a11y-audit` runs axe via
+// enough free space around it. The gap it closes (agency-site, 2026-10-06 UI/UX review): `a11y-audit` runs axe via
 // pa11y with the tags wcag2a/wcag21a/wcag2aa/wcag21aa/best-practice — NOT `wcag22aa` — so axe's
 // `target-size` rule never runs anywhere in the fleet, and DISCIPLINES §7 listed "target ≥24px" as gated.
-// The review ran it by hand: 0 violations on EPN today, so this is regression insurance, not a backlog.
+// The review ran it by hand: 0 violations on agency-site today, so this is regression insurance, not a backlog.
 //
 // How: axe-core (pinned, 4.11.4 — the version a11y-audit's pa11y already uses) is injected from
 // `node_modules/axe-core/axe.min.js` through the DevTools protocol (so a page CSP cannot block it) and run

@@ -63,7 +63,7 @@ export function findWorkflowHardening(src) {
 }
 
 // ---------- vendor pins ----------
-// Third-party code no package manager tracks, against a `deps.json` of the shape luxairportlu's:
+// Third-party code no package manager tracks, against a `deps.json` of the shape portal-wp's:
 // { vendored: [{ name, dir, files: { <relative path>: <sha256> } }], cdn: [{ name, version, url, sri }] }.
 // Fonts are left out: Google Fonts' CSS differs per browser, so it can carry no integrity.
 const CDN_HOSTS = 'code\\.jquery\\.com|cdn\\.jsdelivr\\.net|cdnjs\\.cloudflare\\.com|unpkg\\.com|ajax\\.googleapis\\.com|stackpath\\.bootstrapcdn\\.com|maxcdn\\.bootstrapcdn\\.com';

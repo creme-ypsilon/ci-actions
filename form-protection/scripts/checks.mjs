@@ -19,7 +19,7 @@ const f = (id, sev, msg) => ({ id, sev, msg });
 // Cloudflare Turnstile: real sitekeys are issued under 0x4…; the documented
 // force-pass/force-block/force-challenge test keys all start 1x/2x/3x, and
 // 0x followed by all zeros is the classic unset-env placeholder (exactly what
-// epn-astro falls back to when PUBLIC_TURNSTILE_SITE_KEY is missing at build).
+// agency-astro falls back to when PUBLIC_TURNSTILE_SITE_KEY is missing at build).
 const TURNSTILE_TEST_PREFIX = /^[123]x/i;
 const TURNSTILE_ZERO_PLACEHOLDER = /^0x0+$/i;
 // Google reCAPTCHA: the documented universal test pair starts 6LeIxAcT (site)
@@ -115,7 +115,7 @@ export const TOKEN_FIELD = {
   hcaptcha: 'h-captcha-response',
 };
 
-// Client-rendered widgets (lampakia checkout) carry no data-sitekey in the
+// Client-rendered widgets (shop-site checkout) carry no data-sitekey in the
 // static HTML — the key lives in an inline script (`turnstileSiteKey = "…"`,
 // `sitekey: "…"`). Scrape every quoted value assigned to a *sitekey-ish name.
 export function sitekeysFromScripts($) {
@@ -131,8 +131,10 @@ function describeForm($, el) {
   const $el = $(el);
   const id = $el.attr('id');
   if (id) return `form#${id}`;
-  const name = $el.attr('data-epn-form') || $el.attr('name');
-  if (name) return `form[${$el.attr('data-epn-form') ? 'data-epn-form' : 'name'}="${name}"]`;
+  // A site's own routing attribute (`data-form`, `data-<site>-form`) names the form best; then `name`.
+  const dataAttr = Object.keys(el.attribs || {}).find((a) => /^data-(?:[a-z0-9-]+-)?form$/.test(a) && $el.attr(a));
+  const attr = dataAttr || ($el.attr('name') ? 'name' : '');
+  if (attr) return `form[${attr}="${$el.attr(attr)}"]`;
   const cls = ($el.attr('class') || '').trim().split(/\s+/)[0];
   return cls ? `form.${cls}` : 'form';
 }
@@ -171,7 +173,7 @@ export function analyzeForms({ requestUrl, html, endpointMap = [], extraTestKeys
   };
 
   // Every entry that matches the form, in map order. One form can front several
-  // gated endpoints (lampakia's checkout places the order and sends the
+  // gated endpoints (shop-site's checkout places the order and sends the
   // abandoned-cart ping, each behind its own widget): each gets a probe that
   // carries this form's hidden inputs and widget token field, while the form's
   // sitekey is graded once. A later entry left to pass 2 would get neither.
@@ -180,7 +182,7 @@ export function analyzeForms({ requestUrl, html, endpointMap = [], extraTestKeys
     try { return $(formEl).is(e.selector) || $(formEl).find(e.selector).length > 0; } catch { return false; }
   });
 
-  // 1. widget-carrying <form>s (the epn-astro shape: static data-sitekey + action attr)
+  // 1. widget-carrying <form>s (the agency-astro shape: static data-sitekey + action attr)
   $('form').each((_, formEl) => {
     const $form = $(formEl);
     const widget = $form.find(WIDGET_UNION).first();
@@ -197,7 +199,7 @@ export function analyzeForms({ requestUrl, html, endpointMap = [], extraTestKeys
       else if (scriptKeys.length) gradeScriptKeys(`${where} (sitekey from inline script)`);
       else findings.push(f('sitekey-real', SEV.CRIT, `${where} — bot widget has no data-sitekey and no sitekey found in inline scripts (missing key)`));
     } else {
-      // mapped form with no static widget (the lampakia shape: client-rendered)
+      // mapped form with no static widget (the shop-site shape: client-rendered)
       if (scriptKeys.length) gradeScriptKeys(`${where} (client-rendered widget; sitekey from inline script)`);
       else findings.push(f('widget-not-static', SEV.INFO, `${where} — mapped for probing but no bot widget (or sitekey) in the static HTML; widget is client-rendered, static sitekey-real check skipped`));
     }

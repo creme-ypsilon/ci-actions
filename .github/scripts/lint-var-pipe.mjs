@@ -55,7 +55,7 @@
 //
 // ANOTHER REPO'S TREE: `node lint-var-pipe.mjs <root>` lints any tree (the
 // 2026-10-15 fleet sweep ran it over every sibling repo). A tree there may hold no
-// printf/echo pipe at all (luxairport-frontend once its one finding was fixed); it
+// printf/echo pipe at all (portal-mobile once its one finding was fixed); it
 // passes on a line of its own, "0 printf/echo pipes to read", never the clean line.
 // In ci-actions' own tree, the one this file sits in, that count fails closed.
 //

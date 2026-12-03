@@ -9,7 +9,7 @@ the target site — no SaaS, no telemetry.
 
 ## Severity model — tiny CRITICAL core, deep WARN coverage
 
-This is a **shared gate** behind `@v1`; two callers (EPN, lampakia) run it **enforcing**
+This is a **shared gate** behind `@v1`; two callers (agency-site, shop-site) run it **enforcing**
 and block deploys on a CRITICAL. So CRITICAL is kept small, config-free, and locale-independent —
 everything else reports without ever blocking, and a clean caller can opt individual checks up.
 
@@ -55,7 +55,7 @@ are all checked.
 > things the old grep gate passed are now correctly caught at T0: a whitespace-only `<title>`,
 > a `<title>` that lives in `<body>` instead of `<head>`, and an `<h1>` whose only content is an
 > alt-less image or inline SVG (textless to a crawler) → these fire `title-present`/`h1-present`
-> CRITICAL. They don't occur on EPN/lampakia today (every h1 carries real heading text), but a
+> CRITICAL. They don't occur on agency-site/shop-site today (every h1 carries real heading text), but a
 > future redesign that swaps a heading for a logo image inside `<h1>` would be blocked under
 > enforcement — that's the gate working as intended, not a regression.
 

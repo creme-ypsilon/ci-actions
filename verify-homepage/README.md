@@ -4,7 +4,7 @@ Renders each live page in **headless Chromium across a viewport matrix** and
 BLOCKS on broken layout, plus a **nav-inventory assert**. This is the mechanical
 half of the UI/UX discipline (`~/.claude/DISCIPLINES.md` → UI/UX): structure &
 render are gateable; visual *taste* stays advisory (the `design-critic`
-subagent). It closes the gap that let EPN ship a silently reordered/relabelled
+subagent). It closes the gap that let agency-site ship a silently reordered/relabelled
 menu and responsive breakage until they were caught by eye across four devices
 (2026-06-29).
 
@@ -102,14 +102,14 @@ array) fails CI. Keep it in sync when the menu genuinely changes.
 
 ```json
 {
-  "nav_selector": "header nav[aria-label='Primary navigation'] a.epn-nav-link",
+  "nav_selector": "header nav[aria-label='Primary navigation'] a.nav-link",
   "match": "exact-order",
   "items": [
     { "label": "Home", "href": "/" },
     { "label": "About", "href": "/about/" },
     { "label": "Articles", "href": "/blog/" }
   ],
-  "landmarks": ["header.epn-header", "main", "footer"]
+  "landmarks": ["header.header", "main", "footer"]
 }
 ```
 
@@ -168,7 +168,7 @@ wins) — match 2 of 2 ‹footer class="site"› renders 120px tall
 
 There is a real trade-off here, and it is worth knowing which side you are on.
 
-lampakia shipped a drawer-chrome `<footer>` that the unscoped default flagged for
+shop-site shipped a drawer-chrome `<footer>` that the unscoped default flagged for
 a month (2026-07-01 → 07-30). Its own **ENFORCING** gate never saw it, because
 `verify-nav.json` scopes landmarks to `["body > header","main#main","body >
 footer"]` — which is *correct*: `body > footer` names the real footer. Precision
@@ -178,16 +178,16 @@ default) was looking at the shadowed element.
 The tempting fix — assert the loose defaults too — does not hold up. Measured
 2026-07-30 against the live fleet with default landmarks: homepages pass clean,
 but on archive pages `header` already matches **two** elements on two of three
-sites (epn `epn-archive-header`, lampakia a page-title `header.mb-8`). The first
+sites (agency-site `archive-header`, shop-site a page-title `header.mb-8`). The first
 match happens to be the site header today, so it passes; it is one markup reorder
 away from asserting geometry on a page-title block. A loose selector is not a
 stricter gate, it is a coin-flip gate.
 
-**Recommendation — not yet ratified (open call for Manos, raised 2026-07-30):**
+**Recommendation — not yet ratified (open call for the owner, raised 2026-07-30):**
 keep scoped selectors for the geometry asserts and let the advisory carry the
 regression signal. The advisory reports ambiguity as data on green runs without
-letting it decide anything — which is what would have surfaced the lampakia drawer
-in a week instead of a month, and what today flags that prevedourou.gr is one
+letting it decide anything — which is what would have surfaced the shop-site drawer
+in a week instead of a month, and what today flags that author.example is one
 populated `author` field away from the same puzzle (`landmarks:
 ["header","main#main","footer"]`, gate ENFORCING, 23 quotes with empty authors).
 The alternative on the table is a second, deliberately-loose landmark layer that
@@ -196,12 +196,12 @@ this section records it and `~/.claude/HEADLESS-ASTRO-ARCHIVE.md` §14e gets the
 same line.
 
 Corollary for markup: don't use landmark elements for non-landmark chrome. A
-drawer header/footer is a `<div>` (lampakia commit e2ff769). A citation `<footer>`
+drawer header/footer is a `<div>` (shop-site commit e2ff769). A citation `<footer>`
 is legitimate — scope the selector instead.
 
 ## Affordance check (opt-in, report-only first)
 
-Added in v1.26.0 after EPN's `/contact/` and `/employers/` shipped (2026-10-06) with a
+Added in v1.26.0 after agency-site's `/contact/` and `/employers/` shipped (2026-10-06) with a
 consent checkbox whose words were not inside a `<label>` (clicking them did nothing), whose
 `aria-label` said something else than the words, and a submit button and checkbox with no
 `cursor: pointer`. pa11y/axe flag a *missing* label but not a label-in-name mismatch or text
@@ -218,7 +218,7 @@ same page load as `render`, after the measurement, at every viewport.
 
 | rule | fires when | notes |
 |---|---|---|
-| `label-missing` | a visible checkbox/radio has no `<label>` (wrapping, or `for=`), or has no accessible name at all | When plain text sits beside an unlabelled control (the EPN shape) it is quoted — those are the words that should have been the label. |
+| `label-missing` | a visible checkbox/radio has no `<label>` (wrapping, or `for=`), or has no accessible name at all | When plain text sits beside an unlabelled control (the agency-site shape) it is quoted — those are the words that should have been the label. |
 | `label-in-name` | the visible label text is not contained in the control's accessible name (WCAG 2.5.3) | Only an `aria-label` / `aria-labelledby` / `title` can break it: a name taken from the `<label>` contains its text by construction. With no `<label>`, the nearby visible text stands in for it. Compared case-folded with punctuation collapsed, Greek included. |
 | `label-click` | a **real mouse click** on the label's own text does not toggle the checkbox / select the radio | Hit-tested, so an overlay or `pointer-events: none` is caught, and the finding names the element that took the click. Text inside a link/button in the label is never clicked (it would navigate). Disabled and not-rendered controls are skipped, and so is an already-checked radio (a click cannot flip it). State is restored afterwards — the checkbox by the same click, a radio by re-selecting the group's previous choice. If a click navigates the page the leg stops and says so. **A first-visit cookie/consent banner that covers the label is rejected once** (its Reject / Decline / “necessary only” control — never Accept) and the click retried, because a fresh browser context always sees the banner and it is not a defect of the page; the report says it did (`ℹ️ … rejected the cookie banner`). A cover that is not a cookie banner (header, chat widget, promo), or a banner with no reject on its first layer, stays a finding. |
 | `cursor` | computed `cursor` is not `pointer` on `button`, `input[type=submit\|button\|reset\|image]`, `a[href]`, `summary`, `[role=button]`, `select`, `input[type=checkbox\|radio\|file]`, or a `<label>` that wraps/targets a checkbox or radio | `not-allowed` / `default` are fine only when the control is disabled. A visually-hidden native checkbox/radio/file input (a custom control) is skipped — its `<label>` carries the cursor. `pointer-events: none` and `[inert]` are skipped. A `select` and a bare checkbox default to `cursor: default` in the user-agent sheet, so unstyled ones **will** be flagged: that is the rule. |
@@ -259,7 +259,7 @@ persists a toggle (a saved preference) will see it persisted — run it on pages
 ## UX families (opt-in, report-only first)
 
 Five more opt-in families, added in v1.27.0 after the 2026-10-06 UI/UX review
-(`~/.claude/retros/UIUX-GAP-REVIEW-2026-10-06.md`): EPN's contact and employers forms had shipped with
+(`~/.claude/retros/UIUX-GAP-REVIEW-2026-10-06.md`): agency-site's contact and employers forms had shipped with
 defects no gate saw — no skip link a keyboard user could see, a cookie banner covering the focused
 footer links, placeholder-only labels, no `autocomplete`, 15.2px inputs, motion that ignored
 `prefers-reduced-motion`. They follow the [affordance](#affordance-check-opt-in-report-only-first)
@@ -301,9 +301,9 @@ fades in, is read where it ends up and not at its first frame.
 
 | rule | fires when | notes |
 |---|---|---|
-| `skip-link-hidden` | the FIRST stop is an in-page `#anchor` link and, once focused, it has no real size (≤2px), sits outside the viewport, is transparent, or the point at the centre of its visible box hit-tests to something that is not the link or a descendant | EPN: the skip link sits at y 0–25 behind a 144px fixed header. Only the first stop is treated as a skip link; a page whose first stop is something else is not asked for one (`stats: no skip link`). |
-| `focus-obscured` | a stop whose centre AND four inset corner points (those inside the viewport) are ALL covered by a foreign element — neither an ancestor nor a descendant | WCAG 2.4.11 fails only when the element is entirely hidden: **partly covered is not a finding**, it is counted (`N partly covered`). Needs the centre and ≥3 points in the viewport; an element scrolled mostly off-screen is counted, not judged. EPN: footer links on `/search/` and the 404 at desktop, under `div.epn-cookie-banner`. The fix is `scroll-padding-bottom` + room under the last link, not removing the banner. |
-| `focus-no-indicator` | a stop with `outline-style: none` (or a 0 outline width) AND `box-shadow: none` | An input that draws its ring as a box-shadow (EPN's inputs) is fine. |
+| `skip-link-hidden` | the FIRST stop is an in-page `#anchor` link and, once focused, it has no real size (≤2px), sits outside the viewport, is transparent, or the point at the centre of its visible box hit-tests to something that is not the link or a descendant | agency-site: the skip link sits at y 0–25 behind a 144px fixed header. Only the first stop is treated as a skip link; a page whose first stop is something else is not asked for one (`stats: no skip link`). |
+| `focus-obscured` | a stop whose centre AND four inset corner points (those inside the viewport) are ALL covered by a foreign element — neither an ancestor nor a descendant | WCAG 2.4.11 fails only when the element is entirely hidden: **partly covered is not a finding**, it is counted (`N partly covered`). Needs the centre and ≥3 points in the viewport; an element scrolled mostly off-screen is counted, not judged. agency-site: footer links on `/search/` and the 404 at desktop, under `div.cookie-banner`. The fix is `scroll-padding-bottom` + room under the last link, not removing the banner. |
+| `focus-no-indicator` | a stop with `outline-style: none` (or a 0 outline width) AND `box-shadow: none` | An input that draws its ring as a box-shadow (agency-site's inputs) is fine. |
 
 Ignored by all three: a stop that is, sits inside or contains an `<iframe>`, `.cf-turnstile`, `.g-recaptcha`
 or `.h-captcha` (third-party; counted as `N third-party skipped`), and a box of ≤2px — the visually-hidden
@@ -333,7 +333,7 @@ and **search** inputs (`type=search`, `role=searchbox`, inside `role=search`). S
 
 **Left out on purpose:** how the form behaves when *submitted* — error summary, focus to the error, data
 kept, double-submit, pending state. The check never types or submits, and those need a mocked POST in the
-caller's own Playwright test (EPN's `/apply` held-button test is the model). Also `type`/`inputmode`
+caller's own Playwright test (agency-site's `/apply` held-button test is the model). Also `type`/`inputmode`
 suitability and per-field validation messages.
 **False-positive notes:** the identity table is name-based, so a field *named* `name` that is not a person's
 (a pet's, a product's) is flagged — give it `autocomplete="off"` on purpose and it is still flagged, because
@@ -356,7 +356,7 @@ Apple HIG / Material guideline) — 15 on a typical desktop page of a content si
 the count is there so a doubling is visible.
 
 Why it exists: `a11y-audit` runs axe via pa11y without the `wcag22aa` tag, so `target-size` never ran in the
-fleet. EPN measured 0 violations on 6 pages × 2 viewports on 2026-10-06 — this is regression insurance.
+fleet. agency-site measured 0 violations on 6 pages × 2 viewports on 2026-10-06 — this is regression insurance.
 **Limits:** only what axe's `wcag22aa` set judges; 2.4.11 (focus not obscured) is `focus`'s, not axe's.
 
 ### `motion` — does the page hold still when it should?
@@ -367,13 +367,13 @@ own scripts, so a shift during load is not missed — plus 700ms of settle for a
 
 | rule | fires when | notes |
 |---|---|---|
-| `reduced-motion-animation` | under `reduce`, a CSS animation or transition from `document.getAnimations()` is still `running` and is infinite or longer than 5s | The finding names the animation and the element (and pseudo-element). EPN: `epn-hero-shine`, `epn-map-flow` on `/`. Short finite animations (≤5s) are never a finding. Opt out essential motion (a loading spinner, a video the user started) with `data-essential-motion` on the element or an ancestor. |
-| `reduced-motion-smooth-scroll` | under `reduce`, the root's computed `scroll-behavior` is not `auto` | EPN: `smooth` on every page. |
+| `reduced-motion-animation` | under `reduce`, a CSS animation or transition from `document.getAnimations()` is still `running` and is infinite or longer than 5s | The finding names the animation and the element (and pseudo-element). agency-site: `hero-shine`, `map-flow` on `/`. Short finite animations (≤5s) are never a finding. Opt out essential motion (a loading spinner, a video the user started) with `data-essential-motion` on the element or an ancestor. |
+| `reduced-motion-smooth-scroll` | under `reduce`, the root's computed `scroll-behavior` is not `auto` | agency-site: `smooth` on every page. |
 | `cls` | the layout-shift sum after load + settle is over `cls-budget` (default `0.1`), per viewport | The sum over the whole load, a stricter reading than the worst 5s session window; the number is in the tally either way. |
 
 **`hadRecentInput` is deliberately not used to discard shifts.** The context dispatches no input, and a
 *mobile* emulation (`isMobile`) flags **every** entry `hadRecentInput: true` — measured on the pinned Chromium,
-a shift 1.2s after load included — so honouring the flag reads 0 on every phone viewport. (EPN's "mobile 0"
+a shift 1.2s after load included — so honouring the flag reads 0 on every phone viewport. (agency-site's "mobile 0"
 in the review was very likely this blind spot.)
 
 **Left out on purpose:** JS-driven animation (requestAnimationFrame, canvas, script-started Web Animations);
@@ -450,7 +450,7 @@ fixing v1.19.1:
   and page text never goes into an annotation. What would be left is
   `render at <url> @ <viewport>`: the report line with its content removed.
 - **The rows fan out.** One stylesheet or template regression fails every URL at
-  every viewport. epn-astro's 7 URLs × 4 viewports are 28 render rows, so the 10
+  every viewport. agency-astro's 7 URLs × 4 viewports are 28 render rows, so the 10
   annotations per level that GitHub keeps for a step would repeat one cause.
 - **No surface for them.** All six callers (measured 2026-09-25) run it on a weekly
   cron plus manual dispatch, never on a pull request, so there is no checks tab
@@ -504,7 +504,7 @@ next page, where a family line at the margin always sets it before a line under
 it is read). With the cut switched off, as before v1.29.6, 12 of the 19 go red;
 with the one-write `say` back, 11.
 
-The `affordance` fixtures are `affordance-bad.html` (every rule must fire: the EPN pre-fix shape, a
+The `affordance` fixtures are `affordance-bad.html` (every rule must fire: the agency-site pre-fix shape, a
 contradicting `aria-label`, an overlay on the label, a swallowed click, unlabelled radios, one wrong-cursor
 control per kind) and `affordance-good.html` (must stay silent, enforcing: a link inside a label, a custom
 checkbox with a hidden native input, a pre-checked radio, disabled and not-rendered controls, a Greek

@@ -175,7 +175,7 @@ console.log('\n# minimal contract (endpoints-map mode): encoding/transport floor
 
 console.log('\n# requiredNullable — the present-but-may-be-null tier');
 {
-  // Modelled on lampakia's hlek/v1: the producer ALWAYS sends these keys and null is their normal
+  // Modelled on shop-site's store/v1: the producer ALWAYS sends these keys and null is their normal
   // state (no sale / unmanaged stock / no image), while the consumer's Zod declares them
   // `z.number().nullable()` — nullable but NOT optional, so an absent KEY fails its parse.
   // Deliberately non-money field names: a price-shaped name would earn the number↔string

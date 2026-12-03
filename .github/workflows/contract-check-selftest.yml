@@ -11,9 +11,9 @@ on:
   workflow_dispatch:
     inputs:
       endpoints:
-        description: 'JSON name->url map to smoke-check live (report-mode)'
+        description: 'JSON name->url map to smoke-check live (report-mode; empty: the store products endpoint on the SELFTEST_SHOP_HOST secret)'
         required: false
-        default: '{"lampakia-products":"https://www.lampakia.gr/wp-json/wc/store/products?per_page=1"}'
+        default: ''
 
 permissions:
   contents: read
@@ -35,9 +35,16 @@ jobs:
     if: github.event_name == 'workflow_dispatch'
     steps:
       - uses: actions/checkout@v7
+      # The live target is a repository secret: this repo is public, so no client host is written here,
+      # and a secret is masked wherever it appears in the run's log.
+      - name: The live target is configured
+        env:
+          SELFTEST_SHOP_HOST: ${{ secrets.SELFTEST_SHOP_HOST }}
+        run: |
+          if [ -z "$SELFTEST_SHOP_HOST" ]; then echo "::error::set the SELFTEST_SHOP_HOST repository secret(s): the live smoke has no site to test"; exit 1; fi
       - uses: ./contract-check
         with:
-          endpoints: ${{ inputs.endpoints }}
+          endpoints: ${{ inputs.endpoints || format('{{"shop-products":"https://{0}/wp-json/wc/store/products?per_page=1"}}', secrets.SELFTEST_SHOP_HOST) }}
           fail-on-critical: 'false'
           verify-token: ${{ secrets.VERIFY_HOMEPAGE_TOKEN }}
           max-endpoints: '8'

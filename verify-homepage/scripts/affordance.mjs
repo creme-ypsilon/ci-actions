@@ -1,6 +1,6 @@
 // verify-homepage `affordance` check — does a control LOOK and BEHAVE like what it is?
 //
-// The gap it closes (EPN, 2026-10-06): /contact/ and /employers/ shipped a consent checkbox whose
+// The gap it closes (agency-site, 2026-10-06): /contact/ and /employers/ shipped a consent checkbox whose
 // visible text sat OUTSIDE any <label> (clicking the words did nothing), whose aria-label said
 // something else than the words, and a submit button + checkbox with no `cursor: pointer`. Nothing in
 // the fleet saw it: pa11y/axe flag a MISSING label but not label-in-name or a text-that-is-not-a-label,
@@ -10,7 +10,7 @@
 // Four rules, per page × viewport (a finding is identified by rule + selector, merged across viewports):
 //   label-missing  a visible checkbox/radio has no associated <label> (wrapping, or for=), or no
 //                  accessible name at all. When the control has no label but plain text sits next to it
-//                  (the EPN shape) the text is quoted: it is the words that should have been the label.
+//                  (the agency-site shape) the text is quoted: it is the words that should have been the label.
 //   label-in-name  WCAG 2.5.3 Label in Name: the visible label text must be contained in the control's
 //                  accessible name. Only an aria-label / aria-labelledby / title can break that (a name
 //                  taken from the <label> itself contains it by construction). With no <label> the nearby
@@ -189,7 +189,7 @@ export const AFFORDANCE_PAGE = (args) => {
         (n) => nodeOk(n, l, true) && !(n.parentElement && n.parentElement.closest('a,button,input,select,textarea,summary,[role="button"],[role="link"]'))
       );
       if (!node) continue;
-      // 'instant', not the default: a page with `scroll-behavior: smooth` (EPN) would otherwise scroll
+      // 'instant', not the default: a page with `scroll-behavior: smooth` (agency-site) would otherwise scroll
       // AFTER the hit-test below, which then reads whatever sits over the label's OLD position (the fixed
       // header, the cookie banner) and reports a cover the user never sees once the page has settled.
       node.parentElement.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
@@ -335,7 +335,7 @@ export async function runAffordance(page, { settleMs = 60, dismissSettleMs = 500
       out.stats.clicked++;
       // The scroll above was 'instant', but Chromium hit-tests an input event against the last COMMITTED
       // frame: a click sent in the same tick lands where the label WAS (v1.28.1: ~3 of 4 live clicks on
-      // EPN /contact/ missed and read "did not toggle"). Two animation frames put the scrolled layout in.
+      // agency-site /contact/ missed and read "did not toggle"). Two animation frames put the scrolled layout in.
       await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
       await page.mouse.click(p.x, p.y);
       await page.waitForTimeout(settleMs);
@@ -347,7 +347,7 @@ export async function runAffordance(page, { settleMs = 60, dismissSettleMs = 500
       let flipped = !!after && after.checked !== p.checked;
       if (!flipped && p.within) {
         // One retry from a fresh scroll + frame wait: a headless click can still land a frame early
-        // (1 in ~6 live runs on EPN /contact/). A control that genuinely swallows the click fails twice.
+        // (1 in ~6 live runs on agency-site /contact/). A control that genuinely swallows the click fails twice.
         const p2 = await page.evaluate(AFFORDANCE_PAGE, { mode: 'prepare', index: c.index });
         if (p2 && !p2.skip && p2.within) {
           await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));

@@ -75,7 +75,7 @@ rules:
     message: >-
       A SECRET/KEY/TOKEN read from a PUBLIC_/EXPO_PUBLIC_ env var is inlined into the
       client/app bundle and shipped to every device (CWE-200). Move it server-side, or rename
-      it if it is genuinely public. (EXPO_PUBLIC_FLIGHTDATA_API_KEY is a documented accepted
+      it if it is genuinely public. (EXPO_PUBLIC_DATA_API_KEY is a documented accepted
       tradeoff — keep this rule WARN; do not promote without a recorded waiver.)
     metadata: { checkId: ts-public-secret-leak, cwe: "CWE-200", tier: T1 }
     patterns:

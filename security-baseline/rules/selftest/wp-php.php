@@ -65,7 +65,7 @@ function sb_lfi_ok() {
 	include(ABSPATH . 'reports/' . basename($_GET['tpl']) . '.php');
 }
 
-// ---- wp-rest-exception-detail (mirrors real hlek rest-payment.php) ----
+// ---- wp-rest-exception-detail (mirrors real store rest-payment.php) ----
 function sb_rest_bad($e) {
 	// ruleid: wp-rest-exception-detail
 	return new \WP_REST_Response(array(
@@ -78,7 +78,7 @@ function sb_rest_ok($e) {
 	// ok: wp-rest-exception-detail
 	return new \WP_REST_Response(array('error' => 'internal'), 500);
 }
-// AJAX leak — the gap found 2026-06-29 (EPN custom plugins leak via exactly this).
+// AJAX leak — the gap found 2026-06-29 (agency-site custom plugins leak via exactly this).
 function sb_ajax_msg_bad($e) {
 	// ruleid: wp-rest-exception-detail
 	wp_send_json_error($e->getMessage());
@@ -115,7 +115,7 @@ function sb_die_ok($e) {
 	wp_die('An unexpected error occurred. Please try again.');
 }
 
-// ---- wp-rest-wp-error-detail (T2 advisory — the hlek rest-categories WP_Error case) ----
+// ---- wp-rest-wp-error-detail (T2 advisory — the store rest-categories WP_Error case) ----
 function sb_wperror_bad($wpe) {
 	// ruleid: wp-rest-wp-error-detail
 	wp_send_json_error($wpe->get_error_message());
@@ -204,7 +204,7 @@ function sb_dataarr_ok_msgkey($e) {
 	return true;
 }
 
-// (c) wp-error-detail-in-redirect — error detail reflected into a redirect URL (lux social callback)
+// (c) wp-error-detail-in-redirect — error detail reflected into a redirect URL (portal social callback)
 function sb_redirect_wperror($result) {
 	// ruleid: wp-error-detail-in-redirect
 	wp_safe_redirect(add_query_arg('login_error', urlencode($result->get_error_message()), home_url('/login/')));

@@ -55,7 +55,7 @@ runs:
     # The crawl-size history, restored from the Actions cache. NOT a caller file
     # and NOT a repo write: a size floor is worth nothing if it only protects the
     # callers who remembered to add something, and the incident it guards
-    # (lampakia-astro run 33382684973) happened on a caller that had done
+    # (shop-astro run 33382684973) happened on a caller that had done
     # everything right. `restore` + `save` rather than `cache`, so the history is
     # written only by a run whose crawl we trust — see the record step.
     #
@@ -146,7 +146,7 @@ runs:
       #
       # TWO BUGS LIVED HERE UNTIL 2026-09-04, and together they made this action CLOSE
       # its own broken-links issue on every run that FOUND broken links. Measured on
-      # mvalasis/luxairportlu run 31351732755 and reproduced on lampakia-astro run
+      # mvalasis/portal-wp run 31351732755 and reproduced on shop-astro run
       # 33382684973: "Open / update" skipped, "Close … when clean" succeeded, "✓ Closed
       # issue #13". The issue had been open since 2026-07-27; four more red weekly runs
       # after it was closed opened nothing. That is why two fleet gates were red for
@@ -188,7 +188,7 @@ runs:
           *) verdict=fault ;;
         esac
         # A COLLAPSED PAGE SET INVALIDATES BOTH VERDICTS, and the clean one is the
-        # dangerous half. lampakia-astro run 33382684973 crawled 18 of ~1824 pages
+        # dangerous half. shop-astro run 33382684973 crawled 18 of ~1824 pages
         # and reported `broken` with ten named URLs that all return 200 — a
         # confident claim about a site 99% of which was never fetched. Had those
         # 18 pages been link-clean it would have reported `clean` and CLOSED the

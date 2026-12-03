@@ -64,7 +64,7 @@ const BIN = {
 // The report goes to the job LOG always, and to the step summary when there is one. The summary
 // alone needs a signed-in browser: `gh run view --log-failed` showed only "exit code 1", the
 // check-run API's `output` was empty, and a headless session learned THAT the gate blocked, never
-// why (2026-09-23, luxairportlu 739c623). The log is written through fd 1, never by opening
+// why (2026-09-23, portal-wp 739c623). The log is written through fd 1, never by opening
 // /dev/stdout: on Linux that open fails (ENXIO) when stdout is a socket, which is what node's
 // child_process hands a child. `/dev/stdout` as the summary (a documented local idiom) means none.
 const summaryFile = env.GITHUB_STEP_SUMMARY && env.GITHUB_STEP_SUMMARY !== '/dev/stdout' ? env.GITHUB_STEP_SUMMARY : '';

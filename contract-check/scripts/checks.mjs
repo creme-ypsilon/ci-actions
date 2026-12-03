@@ -189,7 +189,7 @@ export function analyzePayload(input) {
   // null is a normal value for it" — the shape a consumer declares as `z.number().nullable()`, where
   // an outright key OMISSION fails the parse but null is expected and handled.
   //
-  // Both existing tiers mis-model it. `optional` fires optional-null on every healthy run (lampakia's
+  // Both existing tiers mis-model it. `optional` fires optional-null on every healthy run (shop-site's
   // `sale_cents` is null on 1712/1712 live products), and a gate that cries wolf weekly gets ignored.
   // `types`-only — the previous workaround — type-checks a non-null value but catches NEITHER the
   // null NOR the omission, so the field is effectively unchecked for presence.

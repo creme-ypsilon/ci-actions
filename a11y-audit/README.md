@@ -157,7 +157,7 @@ is a note, never a verdict. It costs one more page load per URL.
 
 ## Refreshing the lockfile
 
-**Who:** whoever maintains ci-actions (today Manos, or an agent session on his word): a refresh
+**Who:** whoever maintains ci-actions (today the owner, or an agent session on his word): a refresh
 changes what every caller runs, so it is a release like any other.
 
 **When:** the week the `a11y-audit self-test` workflow goes red on its Monday run (a new advisory

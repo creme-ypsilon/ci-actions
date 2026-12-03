@@ -15,11 +15,11 @@ on:
   workflow_dispatch:
     inputs:
       urls:
-        description: 'Form page URLs for the live smoke run'
+        description: 'Form page URLs for the live smoke run (empty: /contact/ and /employers/ on the SELFTEST_FORM_HOST secret)'
         required: false
-        default: 'https://www.epn.one/contact/ https://www.epn.one/employers/'
+        default: ''
       form-endpoints:
-        description: 'selector => endpoint [mode=json] [token=…] [expect=…] map'
+        description: 'selector => endpoint [mode=json] [token=…] [expect=…] map (empty: the SELFTEST_FORM_ENDPOINTS secret)'
         required: false
         default: ''
 
@@ -44,10 +44,18 @@ jobs:
     needs: engine-selftest
     steps:
       - uses: actions/checkout@v7
+      # The live target is a repository secret: this repo is public, so no client host is written here,
+      # and a secret is masked wherever it appears in the run's log.
+      - name: The live target is configured
+        env:
+          SELFTEST_FORM_HOST: ${{ secrets.SELFTEST_FORM_HOST }}
+          SELFTEST_FORM_ENDPOINTS: ${{ secrets.SELFTEST_FORM_ENDPOINTS }}
+        run: |
+          if [ -z "$SELFTEST_FORM_HOST" ] || [ -z "$SELFTEST_FORM_ENDPOINTS" ]; then echo "::error::set the SELFTEST_FORM_HOST, SELFTEST_FORM_ENDPOINTS repository secret(s): the live smoke has no site to test"; exit 1; fi
       - uses: ./form-protection
         with:
-          urls: ${{ inputs.urls || 'https://www.epn.one/contact/ https://www.epn.one/employers/' }}
-          form-endpoints: ${{ inputs.form-endpoints || '[data-epn-form] => /api/contact expect=turnstile_failed' }}
+          urls: ${{ inputs.urls || format('https://{0}/contact/ https://{0}/employers/', secrets.SELFTEST_FORM_HOST) }}
+          form-endpoints: ${{ inputs.form-endpoints || secrets.SELFTEST_FORM_ENDPOINTS }}
           fail-on-critical: 'false'
           verify-token: ${{ secrets.VERIFY_HOMEPAGE_TOKEN }}
           max-urls: '5'

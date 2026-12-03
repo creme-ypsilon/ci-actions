@@ -2,7 +2,7 @@
 //
 // EDPB / CNIL practice for a first-visit cookie banner: a reject on the FIRST layer, as easy to hit as
 // accept, and no optional category pre-ticked. The gap it closes: nothing in the fleet looks at the banner a
-// first-time visitor gets (EPN's UI/UX review, 2026-10-06, found one that was fine — and had no way to know
+// first-time visitor gets (agency-site's UI/UX review, 2026-10-06, found one that was fine — and had no way to know
 // the next edit would not break it). A fresh browser context has no cookies, so the banner every page load
 // of this action sees IS the first-visit banner. Read-only: the check never clicks, ticks or types.
 //

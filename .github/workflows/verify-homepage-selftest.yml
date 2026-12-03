@@ -8,7 +8,7 @@ name: verify-homepage self-test
 #     pins the landmark-RESOLUTION diagnostics (v1.8.0): an ambiguous selector
 #     must name the element it resolved to, the display:none ancestor that caused
 #     a 0-height rect, and the runner-up match. A live site cannot hold this
-#     down — lampakia had the exact defect for a month and then fixed it
+#     down — shop-site had the exact defect for a month and then fixed it
 #     (e2ff769), so the smoke run below can never exercise the path again.
 #
 # (2) live-smoke — the action in REPORT mode (fail-on-structure forced off, so
@@ -31,9 +31,9 @@ on:
   workflow_dispatch:
     inputs:
       urls:
-        description: 'Live URLs to render (space/newline-separated)'
+        description: 'Live URLs to render, space/newline-separated (empty: the SELFTEST_SHOP_HOST secret)'
         required: false
-        default: 'https://www.lampakia.gr/'
+        default: ''
       checks:
         description: 'Any subset of: render,nav,affordance,focus,forms,target,motion,consent'
         required: false
@@ -63,9 +63,16 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v7
+      # The live target is a repository secret: this repo is public, so no client host is written here,
+      # and a secret is masked wherever it appears in the run's log.
+      - name: The live target is configured
+        env:
+          SELFTEST_SHOP_HOST: ${{ secrets.SELFTEST_SHOP_HOST }}
+        run: |
+          if [ -z "$SELFTEST_SHOP_HOST" ]; then echo "::error::set the SELFTEST_SHOP_HOST repository secret(s): the live smoke has no site to test"; exit 1; fi
       - uses: ./verify-homepage
         with:
-          urls: ${{ inputs.urls || 'https://www.lampakia.gr/' }}
+          urls: ${{ inputs.urls || format('https://{0}/', secrets.SELFTEST_SHOP_HOST) }}
           checks: ${{ inputs.checks || 'render,nav,affordance,focus,forms,target,motion,consent' }}
           fail-on-structure: 'false'
           fail-on-affordance: 'false'
@@ -82,11 +89,18 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
+      # The live target is a repository secret: this repo is public, so no client host is written here,
+      # and a secret is masked wherever it appears in the run's log.
+      - name: The live target is configured
+        env:
+          SELFTEST_SHOP_HOST: ${{ secrets.SELFTEST_SHOP_HOST }}
+        run: |
+          if [ -z "$SELFTEST_SHOP_HOST" ]; then echo "::error::set the SELFTEST_SHOP_HOST repository secret(s): the live smoke has no site to test"; exit 1; fi
       - id: links
         uses: ./verify-homepage
         continue-on-error: true   # the failure IS the assertion; the next step grades it
         with:
-          urls: 'https://www.lampakia.gr/'
+          urls: ${{ format('https://{0}/', secrets.SELFTEST_SHOP_HOST) }}
           checks: 'links'
       - name: checks=links must fail the step
         env:

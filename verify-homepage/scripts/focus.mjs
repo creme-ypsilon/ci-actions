@@ -1,6 +1,6 @@
 // verify-homepage `focus` check — can a keyboard user SEE where they are? (opt-in, v1.27.0)
 //
-// The gap it closes (EPN, 2026-10-06 UI/UX review): the skip link is the first Tab stop on every page and
+// The gap it closes (agency-site, 2026-10-06 UI/UX review): the skip link is the first Tab stop on every page and
 // its focused box sits at y 0–25 behind a 144px fixed header, so a keyboard user presses Tab and sees
 // nothing; on /search/ and the 404 the focused footer links sit wholly under the cookie banner. axe cannot
 // decide either (no rule for 2.4.11, and `bypass` only asks that a skip link EXISTS), and no gate in the

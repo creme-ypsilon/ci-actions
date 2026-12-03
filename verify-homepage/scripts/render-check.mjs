@@ -357,7 +357,7 @@ const MEASURE = (args) => {
   // 0-height landmark: an element inside a display:none subtree keeps its OWN
   // computed display (`block`) while its rect collapses to 0×0, so it trips the
   // collapse test with nothing in the message pointing at the real cause.
-  // (lampakia 2026-07-01→07-30: a `lg:hidden` drawer wrapper at ≥1024px, one
+  // (shop-site 2026-07-01→07-30: a `lg:hidden` drawer wrapper at ≥1024px, one
   // month of "collapsed landmark footer" that was never the site footer.)
   const hiddenAncestor = (n) => {
     for (let p = n.parentElement; p; p = p.parentElement) {
@@ -426,7 +426,7 @@ const MEASURE = (args) => {
 // ---- landmark identification (report-only) ----
 // A landmark verdict that names only the SELECTOR is unactionable when the
 // selector is ambiguous: `collapsed landmark footer (0-height)` cost a month on
-// lampakia because nothing in it said the flagged element was a mobile drawer's
+// shop-site because nothing in it said the flagged element was a mobile drawer's
 // chrome `<footer>` (first in document order), not the site footer. These three
 // clauses turn the same finding into a two-minute fix. Composition order is
 // fixed: WHAT resolved → WHY it measured that way → WHAT ELSE matched.
@@ -485,7 +485,7 @@ function overlapFailures(landmarks) {
         // mis-attributed one: `main#main ∩ footer` reads as broken layout when
         // the truth is that `footer` resolved to a `<blockquote><footer>`
         // citation nested inside main, so of course the boxes intersect.
-        // (prevedourou.gr is one populated `author` field away from exactly
+        // (author.example is one populated `author` field away from exactly
         // this — landmarks ["header","main#main","footer"], gate ENFORCING.)
         // Annotate only the ambiguous side(s): two clean selectors that really
         // do overlap keep the terse original message.

@@ -20,9 +20,9 @@ on:
   workflow_dispatch:
     inputs:
       url:
-        description: 'The site the live smoke run scans'
+        description: 'The site the live smoke run scans (empty: the SELFTEST_SHOP_HOST secret)'
         required: false
-        default: 'https://www.lampakia.gr/'
+        default: ''
 
 permissions:
   contents: read
@@ -44,10 +44,17 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+      # The live target is a repository secret: this repo is public, so no client host is written here,
+      # and a secret is masked wherever it appears in the run's log.
+      - name: The live target is configured
+        env:
+          SELFTEST_SHOP_HOST: ${{ secrets.SELFTEST_SHOP_HOST }}
+        run: |
+          if [ -z "$SELFTEST_SHOP_HOST" ]; then echo "::error::set the SELFTEST_SHOP_HOST repository secret(s): the live smoke has no site to test"; exit 1; fi
       - id: bench
         uses: ./agent-benchmark
         with:
-          url: ${{ inputs.url || 'https://www.lampakia.gr/' }}
+          url: ${{ inputs.url || format('https://{0}/', secrets.SELFTEST_SHOP_HOST) }}
       - name: The outputs are wired and the JSON names the target
         env:
           JSON_PATH: ${{ steps.bench.outputs.json }}

@@ -5,7 +5,7 @@
 // point: overflow / collapse / overlap are rendered-layout facts (a fixture-free
 // unit test cannot produce them), yet the defect this pins — an ambiguous
 // landmark selector resolving to the wrong element — is a *markup* shape that a
-// live site is free to stop having. lampakia had it for a month and then fixed
+// live site is free to stop having. shop-site had it for a month and then fixed
 // it (commit e2ff769, drawer chrome <footer> → <div>); after that the live smoke
 // run in verify-homepage-selftest.yml can never exercise this path again. The
 // fixtures can't be fixed out from under us.
@@ -184,7 +184,7 @@ console.log('\n# scoped landmarks — IDENTICAL markup, and the gate says nothin
 // This is the tension worth knowing about, pinned as a test rather than left as
 // a story: `body > header` / `main#main` / `body > footer` are strictly more
 // precise, and on the exact fixture above they produce a clean, silent PASS —
-// which is why lampakia's own ENFORCING gate stayed green for the month that the
+// which is why shop-site's own ENFORCING gate stayed green for the month that the
 // unscoped ci-actions selftest was flagging the defect. Precision and
 // regression-catching pull in opposite directions here.
 const navFile = path.join(os.tmpdir(), `vh-nav-${process.pid}.json`);
@@ -458,7 +458,7 @@ console.log("\n# the step summary stays under GitHub's limit (render-check end t
 // ---------------------------------------------------------------------------
 console.log('\n# affordance — the BAD fixture fires every rule');
 //
-// affordance-bad.html carries the EPN /contact/ + /employers/ shape of 2026-10-06 (consent words
+// affordance-bad.html carries the agency-site /contact/ + /employers/ shape of 2026-10-06 (consent words
 // outside any <label>, an aria-label that says something else, no pointer cursor) plus one fixture
 // per remaining way a control can lie. Run report-mode with FAIL_ON_STRUCTURE left at its enforcing
 // default, to prove it is `fail-on-affordance` — not `fail-on-structure` — that governs this check.
@@ -471,18 +471,18 @@ check('report-mode run completes, exit 0, with findings present',
 check('FAIL_ON_STRUCTURE does not govern it (default-enforcing structure, no render/nav in checks)',
   !/\*\*PASS\*\* — \d+ checks|\*\*FAIL\*\* — \d+\/\d+ checks/.test(bad.stdout), bad.stdout.slice(-300));
 
-// label-missing — the EPN shape: the words are beside the box, not in a label.
-check('label-missing: the EPN consent words sit outside any <label>, and are quoted',
-  /\*\*label-missing\*\* `[^`]*input` “I consent to EPN storing my details/.test(badLine(/label-missing.*I consent to EPN/)) &&
-    /so the words beside it are not its label/.test(badLine(/label-missing.*I consent to EPN/)), bad.stdout);
+// label-missing — the agency-site shape: the words are beside the box, not in a label.
+check('label-missing: the agency-site consent words sit outside any <label>, and are quoted',
+  /\*\*label-missing\*\* `[^`]*input` “I consent to Example storing my details/.test(badLine(/label-missing.*I consent to Example/)) &&
+    /so the words beside it are not its label/.test(badLine(/label-missing.*I consent to Example/)), bad.stdout);
 check('label-missing: two unlabelled radios are ONE cause (grouped, ×2)',
   /\*\*label-missing\*\* `[^`]*size[^`]*` ×2 “Small”/.test(badLine(/label-missing.*Small/)), badLine(/label-missing.*Small/));
 
 // label-in-name — WCAG 2.5.3, both through a real <label> and through nearby text.
 check('label-in-name: aria-label "Sign me up" vs label "Subscribe to the newsletter"',
   /\*\*label-in-name\*\* `input#nl` “Subscribe to the newsletter” — aria-label "Sign me up" does not contain the visible label text/.test(bad.stdout), bad.stdout);
-check('label-in-name: the EPN aria-label contradicts the words beside the box',
-  /\*\*label-in-name\*\*[^\n]*aria-label "I consent to Elite Prodigy Nexus[^\n]*does not contain the visible nearby text/.test(bad.stdout), bad.stdout);
+check('label-in-name: the agency-site aria-label contradicts the words beside the box',
+  /\*\*label-in-name\*\*[^\n]*aria-label "I consent to Example Company[^\n]*does not contain the visible nearby text/.test(bad.stdout), bad.stdout);
 
 // label-click — a REAL click, hit-tested.
 check('label-click: an overlay on the label text is named',
@@ -557,7 +557,7 @@ const tally = /(\d+) checkbox\/radio, (\d+) label-click\(s\), (\d+) cursor probe
 check('GOOD page: the check really looked (≥8 controls, ≥6 label clicks, ≥20 cursor probes)',
   +tally[1] >= 8 && +tally[2] >= 6 && +tally[3] >= 20, tally[0] || good.stdout.slice(-300));
 
-// `scroll-behavior: smooth` + a fixed header over the label at scroll 0 (EPN, 2026-10-07): the probe
+// `scroll-behavior: smooth` + a fixed header over the label at scroll 0 (agency-site, 2026-10-07): the probe
 // scrolls the label to the middle and hit-tests in the same tick, so a smooth scroll made it read the
 // header at the OLD position. The label is clear once the page settles, so the check must say nothing.
 const smooth = run({ URLS: fixture('affordance-smooth.html'), ...AFF, FAIL_ON_AFFORDANCE: 'true' });
@@ -570,7 +570,7 @@ check('SMOOTH-scroll page: the label click really ran (≥1 label click)',
 // ---------------------------------------------------------------------------
 console.log('\n# affordance — a first-visit cookie banner over a control is rejected once, anything else is a finding');
 //
-// A fresh browser context always shows the banner, so one that covers a labelled checkbox (EPN /apply/,
+// A fresh browser context always shows the banner, so one that covers a labelled checkbox (agency-site /apply/,
 // 2026-10-07) must not be reported as a defect of the page: the click leg rejects it and looks again. Never
 // accept; never touch a cover that is not a cookie/consent banner.
 const BAN = { ...AFF, VIEWPORTS: 'iphone:393x852', FAIL_ON_AFFORDANCE: 'true' };

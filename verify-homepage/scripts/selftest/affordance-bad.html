@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>affordance fixture — BAD</title>
 <!-- Every rule of the `affordance` check must fire on this page, and nothing here is styled to hide it.
-     The first row is the EPN /contact/ + /employers/ markup of 2026-10-06, byte for byte in shape: the
+     The first row is the agency-site /contact/ + /employers/ markup of 2026-10-06, byte for byte in shape: the
      consent words sit OUTSIDE any <label>, and the aria-label says something else than they do. -->
 <style>
   body { margin: 0; padding: 16px; font: 16px/1.4 sans-serif; }
@@ -18,10 +18,10 @@
   <h1>Bad affordances</h1>
   <form onsubmit="return false">
 
-    <!-- (1) EPN pre-fix: no <label>; aria-label contradicts the words beside the box. -->
-    <div class="row epn-consent">
-      <p><span><span><span><input type="checkbox" name="your-consent" aria-label="I consent to Elite Prodigy Nexus contacting me about my enquiry"></span></span></span>
-      I consent to EPN storing my details solely for the purpose of my communication.</p>
+    <!-- (1) agency-site pre-fix: no <label>; aria-label contradicts the words beside the box. -->
+    <div class="row site-consent">
+      <p><span><span><span><input type="checkbox" name="your-consent" aria-label="I consent to Example Company contacting me about my enquiry"></span></span></span>
+      I consent to Example storing my details solely for the purpose of my communication.</p>
     </div>
 
     <!-- (2) a real <label for>, but the aria-label overrides it with different words (WCAG 2.5.3). -->

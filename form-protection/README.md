@@ -18,7 +18,7 @@ and asserts the protection is REAL on both ends:
 
 This is the conversation-independent form of the §Security "bot-protection
 enforced END-TO-END" check in `~/.claude/DISCIPLINES.md` — built because the
-incident class it hunts actually shipped (EPN 2026-06: test sitekey AND a
+incident class it hunts actually shipped (agency-site 2026-06: test sitekey AND a
 skip-verifying server, both invisible in a client-side click-test).
 
 ## Why the probe is read-safe
@@ -70,11 +70,11 @@ Mirrors `seo-aeo`: `urls` / `sitemap-url`, `fail-on-critical` (default
 
 ## Wired callers
 
-- **epn-astro** — `/contact/` + `/employers/` (static `data-sitekey`, forms POST
+- **agency-astro** — `/contact/` + `/employers/` (static `data-sitekey`, forms POST
   `/api/contact`, reject = `403 {"ok":false,"error":"turnstile_failed"}`).
-- **lampakia-astro** — `/checkout/` (client-rendered widget, JSON endpoint
+- **shop-astro** — `/checkout/` (client-rendered widget, JSON endpoint
   `/api/checkout/create-order`, `token=turnstileToken expect=turnstile_failed`).
-  From lampakia 1.0.83 the same `#checkout-form` also fronts the abandoned-cart
+  From shop-site 1.0.83 the same `#checkout-form` also fronts the abandoned-cart
   ping `/api/cart/track` (its own invisible widget, same token field and
   signature): a second entry on the one form.
 
@@ -118,20 +118,20 @@ literal exposes it. Without `expect=`, a non-2xx from ANY layer reads as a
 reject — set the signature wherever you know it. Endpoints that only accept
 authenticated/stateful POSTs may need `submit-probe: false` + a manual note.
 Each probed endpoint takes two POSTs at least 0.7 s apart, all from one runner
-IP: a per-IP rate rule spanning several of them (lampakia's 5 per 10 s over its
+IP: a per-IP rate rule spanning several of them (shop-site's 5 per 10 s over its
 checkout and cart routes) must allow two per endpoint, or its 429 reads as a
 reject without the signature.
 
 ## Self-test
 
 `node scripts/selftest.mjs` — engine fixtures (sitekey classification, map
-parsing, epn/lampakia-shaped pages, one form carrying several entries, verdict
+parsing, agency-site/shop-site-shaped pages, one form carrying several entries, verdict
 table) plus a local `node:http`
 server e2e that runs the real CLI subprocess against fixture pages and
 reject/accept/wrong-layer/same-origin-checked endpoints, asserting summaries AND exit codes
 (and that each probe POST carries the page's `Origin`).
 No external network. CI: `.github/workflows/form-protection-selftest.yml`
-(+ a live report-mode smoke against epn.one).
+(+ a live report-mode smoke against agency.example).
 
 The e2e also asserts the **job log**: a page whose test sitekey carries a planted workflow command
 stays on its line; the log carries the whole report byte for byte; one annotation per CRITICAL (the

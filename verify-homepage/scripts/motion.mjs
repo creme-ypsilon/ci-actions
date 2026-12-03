@@ -1,7 +1,7 @@
 // verify-homepage `motion` check — does the page hold still when it should? (opt-in, v1.27.0)
 //
-// The gap it closes (EPN, 2026-10-06 UI/UX review): under `prefers-reduced-motion: reduce` the homepage
-// still ran two infinite CSS animations (epn-hero-shine, epn-map-flow — 39 running became 2) and `html`
+// The gap it closes (agency-site, 2026-10-06 UI/UX review): under `prefers-reduced-motion: reduce` the homepage
+// still ran two infinite CSS animations (hero-shine, map-flow — 39 running became 2) and `html`
 // kept `scroll-behavior: smooth` on every page; and nothing in the fleet measured layout shift at all
 // (the performance gates are "proposed"). Both need their OWN browser context, which is why this family
 // does not share the page load the other families use:

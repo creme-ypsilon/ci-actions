@@ -8,13 +8,13 @@ on:
   workflow_dispatch:
     inputs:
       sitemap-url:
-        description: 'Rank Math sitemap_index.xml to crawl'
-        required: true
-        default: 'https://www.hlektrologos-vlaves.gr/sitemap_index.xml'
+        description: 'Rank Math sitemap_index.xml to crawl (empty: https://www.<SELFTEST_LINK_HOST>/sitemap_index.xml)'
+        required: false
+        default: ''
       host:
-        description: 'Internal host'
-        required: true
-        default: 'hlektrologos-vlaves.gr'
+        description: 'Internal host (empty: the SELFTEST_LINK_HOST secret)'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -25,9 +25,16 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+      # The live target is a repository secret: this repo is public, so no client host is written here,
+      # and a secret is masked wherever it appears in the run's log.
+      - name: The live target is configured
+        env:
+          SELFTEST_LINK_HOST: ${{ inputs.host || secrets.SELFTEST_LINK_HOST }}
+        run: |
+          if [ -z "$SELFTEST_LINK_HOST" ]; then echo "::error::set the SELFTEST_LINK_HOST repository secret(s): the live smoke has no site to test"; exit 1; fi
       - uses: ./linkcheck
         with:
-          sitemap-url: ${{ inputs.sitemap-url }}
-          host: ${{ inputs.host }}
+          sitemap-url: ${{ inputs.sitemap-url || format('https://www.{0}/sitemap_index.xml', secrets.SELFTEST_LINK_HOST) }}
+          host: ${{ inputs.host || secrets.SELFTEST_LINK_HOST }}
           verify-token: ${{ secrets.VERIFY_HOMEPAGE_TOKEN }}
           manage-issue: 'false'

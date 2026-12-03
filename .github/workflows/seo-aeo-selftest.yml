@@ -11,9 +11,9 @@ on:
   workflow_dispatch:
     inputs:
       sitemap-url:
-        description: 'Sitemap to crawl in the live smoke run'
+        description: 'Sitemap to crawl in the live smoke run (empty: /sitemap-index.xml on the SELFTEST_SHOP_HOST secret)'
         required: false
-        default: 'https://www.lampakia.gr/sitemap-index.xml'
+        default: ''
       urls:
         description: 'Explicit URLs (overrides sitemap-url if set)'
         required: false
@@ -40,9 +40,16 @@ jobs:
     needs: engine-selftest
     steps:
       - uses: actions/checkout@v7
+      # The live target is a repository secret: this repo is public, so no client host is written here,
+      # and a secret is masked wherever it appears in the run's log.
+      - name: The live target is configured
+        env:
+          SELFTEST_SHOP_HOST: ${{ secrets.SELFTEST_SHOP_HOST }}
+        run: |
+          if [ -z "$SELFTEST_SHOP_HOST" ]; then echo "::error::set the SELFTEST_SHOP_HOST repository secret(s): the live smoke has no site to test"; exit 1; fi
       - uses: ./seo-aeo
         with:
-          sitemap-url: ${{ inputs.sitemap-url || 'https://www.lampakia.gr/sitemap-index.xml' }}
+          sitemap-url: ${{ inputs.sitemap-url || format('https://{0}/sitemap-index.xml', secrets.SELFTEST_SHOP_HOST) }}
           urls: ${{ inputs.urls }}
           fail-on-critical: 'false'
           verify-token: ${{ secrets.VERIFY_HOMEPAGE_TOKEN }}

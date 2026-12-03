@@ -94,7 +94,7 @@ EXCLUDE = re.compile("|".join([
 # with total confidence, which is the worst kind of red: it looks like a broken
 # link on a real page, and the documented remedy (linkcheck-allow.txt) suppresses
 # it per state-variable NAME — so renaming the variable re-breaks the gate. That is
-# exactly what happened on lux-airport.lu: `currentImage` -> `selectedImage` between
+# exactly what happened on portal.example: `currentImage` -> `selectedImage` between
 # 2026-07-20 and 2026-07-27 turned the weekly red for six consecutive runs, and the
 # fix was a second suppression line for the same one bug.
 #
@@ -104,8 +104,8 @@ EXCLUDE = re.compile("|".join([
 # invents its own, and this gate is shared by 11 repos.
 #
 # The colon costs SVG `<a xlink:href>`, which is real markup and would now be
-# skipped. Measured before taking it: ZERO occurrences across lux-airport.lu,
-# www.epn.one, lampakia.gr and www.prevedourou.gr. It is also the deprecated
+# skipped. Measured before taking it: ZERO occurrences across portal.example,
+# www.agency.example, shop.example and www.author.example. It is also the deprecated
 # spelling — SVG2 anchors use plain `href`, which still matches. Trading a link
 # nobody in this fleet writes for a false FATAL on every page using a modern
 # templating dialect is the right side of that trade, and it is stated here so the

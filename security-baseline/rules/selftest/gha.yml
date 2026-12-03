@@ -17,7 +17,7 @@ jobs:
       # THREE-SEGMENT REFS (`owner/repo/subdir@ref`). These were invisible to the rule until the
       # regex grew `(?:/…)*`: the segment class cannot cross a `/`, so the match died before the
       # `@` and never reached the SHA test. gradle/actions/setup-gradle is the real-world victim —
-      # live in luxairport-frontend on a mutable tag, silently unflagged for the rule's whole life.
+      # live in portal-mobile on a mutable tag, silently unflagged for the rule's whole life.
       # ruleid: gha-unpinned-third-party-action
       - uses: gradle/actions/setup-gradle@v4
       # ok: gha-unpinned-third-party-action

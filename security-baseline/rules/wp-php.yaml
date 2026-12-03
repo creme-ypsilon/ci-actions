@@ -223,7 +223,7 @@ rules:
   #      emit a SEPARATE checkId (wp-rest-error-detail-laundered) so promoting the inline
   #      `wp-rest-error-detail` does not also promote (and possibly newly-block on) these heuristics;
   #      a caller opts in independently once it has eyeballed a clean run. Found by a 2026-06-30
-  #      dataflow re-audit of epn-billing / lux-main / hlektrologos (the inline grep reported clean).
+  #      dataflow re-audit of agency-billing / portal-wp / store-site (the inline grep reported clean).
 
   # ---- (a) a WP_Error::get_error_data() value flows (taint) into a client response ----
   - id: wp-rest-laundered-error-data

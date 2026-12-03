@@ -82,17 +82,17 @@ blocking only after it has cleared its backlog.
 ## Use it — on a SCHEDULE (this is a cron action)
 
 This action is meant to run on a **scheduled cron**, not per-PR (that's `security-baseline`'s job).
-Pick an **off-peak** slot. **Stagger across hulk siblings** (epn, hlektrologos, prevedourou-wp share
+Pick an **off-peak** slot. **Stagger across shared-host siblings** (agency-site, store-site, author-wp share
 one origin box — but note this action does NOT hit the WP origin; the only network is osv.dev, so the
 stagger here is purely to avoid bunching GitHub-Actions minutes / issue churn, far softer than
-`linkcheck`'s crawl-load concern — see HULK.md §7). lux is on Kinsta (its own origin); CF-Pages
-Astro callers (lampakia, prevedourougr) are independent.
+`linkcheck`'s crawl-load concern — see the shared host's runbook). portal is on Kinsta (its own origin); CF-Pages
+Astro callers (shop-site, author-astro) are independent.
 
 ```yaml
 # .github/workflows/deps-currency.yml
 name: deps-currency
 on:
-  schedule: [{ cron: '0 4 * * 1' }]      # pick your own off-peak slot; stagger vs hulk siblings
+  schedule: [{ cron: '0 4 * * 1' }]      # pick your own off-peak slot; stagger vs shared-host siblings
   workflow_dispatch: {}
 concurrency: { group: deps-currency, cancel-in-progress: true }
 permissions:
@@ -144,7 +144,7 @@ be diagnosed without re-deriving it by hand.
 > only while one account owned everything. In **2026-08** 11 repos moved from the personal account
 > `mvalasis` into the org `creme-ypsilon` while `mvalasis/ci-actions` stayed put, and every
 > `mvalasis/ci-actions/<action>@v1` ref in an org-owned caller immediately read as an unpinned
-> *third-party* action: `lampakia-astro` 2 → 6 rows, `prevedourougr` 2 → 5. Nothing blocked (this
+> *third-party* action: `shop-astro` 2 → 6 rows, `author-astro` 2 → 5. Nothing blocked (this
 > signal is WARN-only), but the tracking issue only auto-closes at **zero** advisories, so the noise
 > would have pinned it open forever — and an issue that can never close is a signal people stop
 > reading. Deriving trust from the *caller's* owner is the bug; the action's own owner is the fix.
@@ -392,7 +392,7 @@ their rows and counts are v1.29.3's own.
 
 **Lockfile-column legs (v1.29.5).** Unit legs render one advisory: with a workspace-relative `file`
 the Lockfile column names it, not osv-scanner's absolute path; with none (a lockfile outside the
-workspace) it names that path cut at 60, `/home/runner/work/lampakia-astro/lampakia-astro/apps/web/pac`,
+workspace) it names that path cut at 60, `/home/runner/work/shop-astro/shop-astro/apps/web/pac`,
 as before; a hostile `file` goes through `safe()`, stripped and cut at 60. End to end, against the
 stub's absolute paths: the table names the workspace's lockfile `package-lock.json` and the one
 outside it by its own path; with `working-directory` at `apps/web`, the table and the annotation's

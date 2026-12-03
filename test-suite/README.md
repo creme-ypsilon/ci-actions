@@ -68,7 +68,7 @@ only thing that makes the gate real:
 - uses: creme-ypsilon/ci-actions/test-suite@v1
   with:
     test-command: 'bash tests/bin/run-suites.sh php'   # plain-script suite runner
-    # test-command: 'php phpunit.phar'                 # gitignored-phar WP repos (epn.one)
+    # test-command: 'php phpunit.phar'                 # gitignored-phar WP repos (agency.example)
     fail-on-fail: 'true'
 ```
 
@@ -80,7 +80,7 @@ Belt-and-braces: have your runner script **fail loudly when it discovers zero su
 branch or path where the tests simply aren't present goes red instead of quietly green — the
 action can only report on the command it was given.
 
-Both shapes are live in this ecosystem: the phar one in `mvalasis/epn.one`
+Both shapes are live in this ecosystem: the phar one in `mvalasis/agency-wp`
 (`.github/workflows/test-suite.yml`), the plain-script one in a WP caller that splits js/php into
 two jobs, each passing its own `test-command`.
 
@@ -132,7 +132,7 @@ PHPUnit **loads every test file before it runs any**. A function or class that o
 defines is therefore there for every test in the run, whatever the order: a file that forgot to
 require the harness it needs passes in the full suite and fails when run by itself.
 `--order-by=random` and `reverse` reorder execution, not loading, so they cannot show it either.
-Found 2026-09-28 in `mvalasis/epn.one`: eight files across two plugins exited non-zero alone and 0
+Found 2026-09-28 in `mvalasis/agency-wp`: eight files across two plugins exited non-zero alone and 0
 together, behind green enforcing jobs.
 
 With `isolate-files: 'true'`, after a **green** suite the action asks PHPUnit which files the run

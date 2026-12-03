@@ -34,7 +34,7 @@ check('real Turnstile key → real', classifySitekey(REAL_KEY) === 'real');
 check('Turnstile force-pass 1x…AA → test', classifySitekey('1x00000000000000000000AA') === 'test');
 check('Turnstile force-block 2x…AB → test', classifySitekey('2x00000000000000000000AB') === 'test');
 check('Turnstile force-challenge 3x…FF → test', classifySitekey('3x00000000000000000000FF') === 'test');
-check('all-zeros placeholder 0x000…0 → test (the epn fallback)', classifySitekey('0x0000000000000000000000') === 'test');
+check('all-zeros placeholder 0x000…0 → test (the agency-site fallback)', classifySitekey('0x0000000000000000000000') === 'test');
 check('reCAPTCHA universal test key → test', classifySitekey(RECAPTCHA_UNIVERSAL_TEST) === 'test');
 check('hCaptcha test key → test', classifySitekey('10000000-ffff-ffff-ffff-000000000001') === 'test');
 check('empty/missing → missing', classifySitekey('') === 'missing' && classifySitekey(null) === 'missing' && classifySitekey('  ') === 'missing');
@@ -44,20 +44,24 @@ check('real key with unrelated extras → real', classifySitekey(REAL_KEY, ['0xO
 
 console.log('\n# form-endpoints map parsing');
 {
-  const m = parseEndpointMap('#checkout-form => /api/checkout/create-order mode=json token=turnstileToken expect=turnstile_failed\n# comment\n[data-epn-form="contact"] => /api/contact expect=turnstile_failed\ngarbage-line-no-arrow');
+  const m = parseEndpointMap('#checkout-form => /api/checkout/create-order mode=json token=turnstileToken expect=turnstile_failed\n# comment\n[data-site-form="contact"] => /api/contact expect=turnstile_failed\ngarbage-line-no-arrow');
   check('json entry parsed (mode/token/expect)', m[0].selector === '#checkout-form' && m[0].mode === 'json' && m[0].token === 'turnstileToken' && m[0].expect === 'turnstile_failed');
-  check('form entry defaults to mode=form', m[1].mode === 'form' && m[1].selector === '[data-epn-form="contact"]' && m[1].endpoint === '/api/contact');
+  check('form entry defaults to mode=form', m[1].mode === 'form' && m[1].selector === '[data-site-form="contact"]' && m[1].endpoint === '/api/contact');
   check('comment skipped, garbage → error entry', m.length === 3 && m[2].error === 'garbage-line-no-arrow');
 }
 
-console.log('\n# page analyzer — the epn shape (static data-sitekey + action attr)');
+console.log('\n# page analyzer — the agency-site shape (static data-sitekey + action attr)');
 {
-  const html = `<form data-epn-form="contact" method="post" action="/api/contact"><input type="hidden" name="formType" value="contact"><div class="cf-turnstile" data-sitekey="${REAL_KEY}"></div></form>`;
+  const html = `<form data-site-form="contact" method="post" action="/api/contact"><input type="hidden" name="formType" value="contact"><div class="cf-turnstile" data-sitekey="${REAL_KEY}"></div></form>`;
   const { findings, surfaces } = A(html);
   check('real key → no sitekey-real finding', !ids(findings).includes('sitekey-real'), JSON.stringify(findings));
   check('endpoint resolved from action attr against page URL', surfaces.length === 1 && surfaces[0].endpoint === 'https://example.com/api/contact');
   check('turnstile token field inferred', surfaces[0].tokenField === 'cf-turnstile-response' && surfaces[0].mode === 'form');
   check('hidden control field picked up (routing before the bot gate)', surfaces[0].fields.formType === 'contact');
+  check('a data-<site>-form attribute names the form', surfaces[0].form === 'form[data-site-form="contact"]', surfaces[0].form);
+  const named = (attrs) => A(`<form ${attrs} action="/api/contact"><div class="cf-turnstile" data-sitekey="${REAL_KEY}"></div></form>`).surfaces[0]?.form;
+  check('any site prefix, or none, names the form', named('data-acme-form="apply"') === 'form[data-acme-form="apply"]' && named('data-form="x"') === 'form[data-form="x"]', named('data-acme-form="apply"'));
+  check('an empty data-*-form falls back to name, then to the bare tag', named('data-acme-form="" name="n"') === 'form[name="n"]' && named('data-formats="y"') === 'form', named('data-acme-form="" name="n"'));
 }
 {
   // map fields= override + hidden pickup merge; token-named hidden inputs excluded
@@ -91,56 +95,56 @@ console.log('\n# page analyzer — the epn shape (static data-sitekey + action a
   check('reCAPTCHA widget with Google test key → CRITICAL', sevOf(findings, 'sitekey-real').includes(SEV.CRIT));
 }
 
-console.log('\n# page analyzer — the lampakia shape (client-rendered, JSON endpoint via map)');
-const LAMPAKIA_MAP = parseEndpointMap('#checkout-form => /api/checkout/create-order mode=json token=turnstileToken expect=turnstile_failed');
+console.log('\n# page analyzer — the shop-site shape (client-rendered, JSON endpoint via map)');
+const SHOP_MAP = parseEndpointMap('#checkout-form => /api/checkout/create-order mode=json token=turnstileToken expect=turnstile_failed');
 {
   const html = `<form id="checkout-form"><div id="turnstile-checkout"></div></form><script>const turnstileSiteKey = "${REAL_KEY}"; turnstile.render(el, { sitekey: turnstileSiteKey });</script>`;
-  const { findings, surfaces } = A(html, { url: 'https://www.lampakia.gr/checkout/', map: LAMPAKIA_MAP });
+  const { findings, surfaces } = A(html, { url: 'https://www.shop.example/checkout/', map: SHOP_MAP });
   check('mapped form, real script sitekey → no CRIT', !findings.some((x) => x.sev === SEV.CRIT), JSON.stringify(findings));
   check('surface from map: json mode + token + expect', surfaces.length === 1 && surfaces[0].mode === 'json' && surfaces[0].tokenField === 'turnstileToken' && surfaces[0].expect === 'turnstile_failed');
-  check('map endpoint resolved absolute', surfaces.length === 1 && surfaces[0].endpoint === 'https://www.lampakia.gr/api/checkout/create-order');
+  check('map endpoint resolved absolute', surfaces.length === 1 && surfaces[0].endpoint === 'https://www.shop.example/api/checkout/create-order');
 }
 {
   const html = `<form id="checkout-form"><div id="turnstile-checkout"></div></form><script>const turnstileSiteKey = ""; turnstile.render(el, { sitekey: turnstileSiteKey });</script>`;
-  const { findings } = A(html, { url: 'https://www.lampakia.gr/checkout/', map: LAMPAKIA_MAP });
+  const { findings } = A(html, { url: 'https://www.shop.example/checkout/', map: SHOP_MAP });
   check('empty script sitekey (unset env at build) → CRITICAL', sevOf(findings, 'sitekey-real').includes(SEV.CRIT));
 }
 {
   const html = `<form id="checkout-form"><div id="turnstile-checkout"></div></form>`;
-  const { findings, surfaces } = A(html, { url: 'https://www.lampakia.gr/checkout/', map: LAMPAKIA_MAP });
+  const { findings, surfaces } = A(html, { url: 'https://www.shop.example/checkout/', map: SHOP_MAP });
   check('mapped form, no static widget/sitekey → INFO widget-not-static, still probed', sevOf(findings, 'widget-not-static').includes(SEV.INFO) && surfaces.length === 1);
 }
 {
   // map selector matching an element OUTSIDE any form (fully JS-driven surface)
   const html = `<div id="checkout-app"><div id="turnstile-checkout"></div></div>`;
   const map = parseEndpointMap('#turnstile-checkout => /api/checkout/create-order mode=json expect=turnstile_failed');
-  const { surfaces, gatedForms } = A(html, { url: 'https://www.lampakia.gr/checkout/', map });
+  const { surfaces, gatedForms } = A(html, { url: 'https://www.shop.example/checkout/', map });
   check('formless mapped surface still probed (json token default turnstileToken)', surfaces.length === 1 && surfaces[0].tokenField === 'turnstileToken');
   check('…and counts as one gated form', gatedForms === 1, `gatedForms=${gatedForms}`);
 }
 {
   // an empty sitekey string in an unrelated blob must NOT mask/false-fire next to a real one
   const html = `<form id="checkout-form"><div id="turnstile-checkout"></div></form><script>window.cfg={sitekey:""};</script><script>const turnstileSiteKey = "${REAL_KEY}";</script>`;
-  const { findings } = A(html, { url: 'https://www.lampakia.gr/checkout/', map: LAMPAKIA_MAP });
+  const { findings } = A(html, { url: 'https://www.shop.example/checkout/', map: SHOP_MAP });
   check('empty script match ignored when a non-empty sitekey exists', !findings.some((x) => x.sev === SEV.CRIT), JSON.stringify(findings));
 }
 
-console.log('\n# one form, several map entries (the lampakia checkout: the order + the abandoned-cart ping)');
+console.log('\n# one form, several map entries (the shop-site checkout: the order + the abandoned-cart ping)');
 {
   // Two gated JSON endpoints behind one client-rendered form, the second mapped through a widget
   // container inside it; a hidden input stands in for the form's context. A third entry maps
   // another form and must stay off this one.
-  const html = `<form id="checkout-form"><input type="hidden" name="brand" value="lampakia"><div id="turnstile-checkout"></div><div id="turnstile-cart-track"></div></form><form id="other-form"></form><script>const turnstileSiteKey = "${REAL_KEY}";</script>`;
+  const html = `<form id="checkout-form"><input type="hidden" name="brand" value="shop-site"><div id="turnstile-checkout"></div><div id="turnstile-cart-track"></div></form><form id="other-form"></form><script>const turnstileSiteKey = "${REAL_KEY}";</script>`;
   const map = parseEndpointMap([
     '#checkout-form => /api/checkout/create-order mode=json token=turnstileToken expect=turnstile_failed',
     '#turnstile-cart-track => /api/cart/track mode=json token=cartToken expect=cart_gate',
     '#other-form => /api/other mode=json expect=turnstile_failed',
   ].join('\n'));
-  const { findings, surfaces, gatedForms } = A(html, { url: 'https://www.lampakia.gr/checkout/', map });
+  const { findings, surfaces, gatedForms } = A(html, { url: 'https://www.shop.example/checkout/', map });
   const mine = surfaces.filter((s) => s.form === 'form#checkout-form');
-  check('every entry matching the form is a probe target of that form, in map order', mine.map((s) => s.endpoint).join(' ') === 'https://www.lampakia.gr/api/checkout/create-order https://www.lampakia.gr/api/cart/track', JSON.stringify(surfaces));
+  check('every entry matching the form is a probe target of that form, in map order', mine.map((s) => s.endpoint).join(' ') === 'https://www.shop.example/api/checkout/create-order https://www.shop.example/api/cart/track', JSON.stringify(surfaces));
   check("each target keeps its own entry's token + expect", mine[0]?.tokenField === 'turnstileToken' && mine[0]?.expect === 'turnstile_failed' && mine[1]?.tokenField === 'cartToken' && mine[1]?.expect === 'cart_gate', JSON.stringify(mine));
-  check("the later entry carries the form's hidden inputs", mine[1]?.fields?.brand === 'lampakia' && mine[1]?.mapped === true, JSON.stringify(mine[1]));
+  check("the later entry carries the form's hidden inputs", mine[1]?.fields?.brand === 'shop-site' && mine[1]?.mapped === true, JSON.stringify(mine[1]));
   check('an entry for another form stays off this one, and nothing is probed twice', surfaces.length === 3 && surfaces[2].form === 'form#other-form', JSON.stringify(surfaces));
   check('gatedForms counts forms, not endpoints (2 forms, 3 targets)', gatedForms === 2, `gatedForms=${gatedForms}`);
   check('a real key on a doubly-mapped form → no finding', findings.length === 0, JSON.stringify(findings));
@@ -151,17 +155,17 @@ console.log('\n# one form, several map entries (the lampakia checkout: the order
   check('a test sitekey is ONE critical however many entries map its form', sevOf(findings, 'sitekey-real').length === 1 && surfaces.length === 2, JSON.stringify(findings));
 }
 {
-  // the epn shape, form mode: a later entry without token=/fields= must still reach the bot gate
-  const html = `<form data-epn-form="contact" action="/api/contact"><input type="hidden" name="formType" value="contact"><div class="cf-turnstile" data-sitekey="${REAL_KEY}"></div></form>`;
-  const map = parseEndpointMap('[data-epn-form="contact"] => /api/contact expect=turnstile_failed\n.cf-turnstile => /api/callback expect=turnstile_failed');
+  // the agency-site shape, form mode: a later entry without token=/fields= must still reach the bot gate
+  const html = `<form data-site-form="contact" action="/api/contact"><input type="hidden" name="formType" value="contact"><div class="cf-turnstile" data-sitekey="${REAL_KEY}"></div></form>`;
+  const map = parseEndpointMap('[data-site-form="contact"] => /api/contact expect=turnstile_failed\n.cf-turnstile => /api/callback expect=turnstile_failed');
   const { findings, surfaces } = A(html, { map });
   check("form mode: the later entry gets the widget's token field and the routing field", surfaces.length === 2 && surfaces[1].tokenField === 'cf-turnstile-response' && surfaces[1].fields.formType === 'contact' && surfaces[1].widgetType === 'turnstile', JSON.stringify(surfaces));
   check('…and no widget-not-static INFO for a form whose widget is static', !ids(findings).includes('widget-not-static'), JSON.stringify(findings));
 }
 {
   const map = parseEndpointMap('#checkout-form => https://[bad/api mode=json\n#checkout-form => /api/cart/track mode=json');
-  const { findings, surfaces } = A('<form id="checkout-form"></form>', { url: 'https://www.lampakia.gr/checkout/', map });
-  check('an entry whose endpoint is no URL is named in a WARN, and the next entry is still probed', surfaces.length === 1 && surfaces[0].endpoint === 'https://www.lampakia.gr/api/cart/track' && findings.some((x) => x.id === 'endpoint-unknown' && x.sev === SEV.WARN && x.msg.includes('=> https://[bad/api')), JSON.stringify({ findings, surfaces }));
+  const { findings, surfaces } = A('<form id="checkout-form"></form>', { url: 'https://www.shop.example/checkout/', map });
+  check('an entry whose endpoint is no URL is named in a WARN, and the next entry is still probed', surfaces.length === 1 && surfaces[0].endpoint === 'https://www.shop.example/api/cart/track' && findings.some((x) => x.id === 'endpoint-unknown' && x.sev === SEV.WARN && x.msg.includes('=> https://[bad/api')), JSON.stringify({ findings, surfaces }));
 }
 
 console.log('\n# probe bodies');
@@ -302,13 +306,13 @@ console.log("\n# the step summary's cut (pure)");
 console.log('\n# e2e — local http server + the real CLI');
 
 const PAGES = {
-  '/page-good.html': `<html><body><form data-epn-form="contact" method="post" action="/api/reject"><div class="cf-turnstile" data-sitekey="${REAL_KEY}"></div></form></body></html>`,
+  '/page-good.html': `<html><body><form data-site-form="contact" method="post" action="/api/reject"><div class="cf-turnstile" data-sitekey="${REAL_KEY}"></div></form></body></html>`,
   '/page-testkey.html': `<html><body><form action="/api/reject"><div class="cf-turnstile" data-sitekey="1x00000000000000000000AA"></div></form></body></html>`,
   '/page-skipverify.html': `<html><body><form action="/api/accept"><div class="cf-turnstile" data-sitekey="${REAL_KEY}"></div></form></body></html>`,
   '/page-jsdriven.html': `<html><body><form id="checkout-form"><div id="turnstile-checkout"></div></form><script>const turnstileSiteKey = "${REAL_KEY}";</script></body></html>`,
-  // the epn shape: a hidden routing field the handler checks BEFORE the bot gate
-  '/page-routed.html': `<html><body><form data-epn-form="contact" method="post" action="/api/routed-reject"><input type="hidden" name="formType" value="contact"><div class="cf-turnstile" data-sitekey="${REAL_KEY}"></div></form></body></html>`,
-  // one client-rendered form fronting two gated endpoints (the lampakia checkout shape)
+  // the agency-site shape: a hidden routing field the handler checks BEFORE the bot gate
+  '/page-routed.html': `<html><body><form data-site-form="contact" method="post" action="/api/routed-reject"><input type="hidden" name="formType" value="contact"><div class="cf-turnstile" data-sitekey="${REAL_KEY}"></div></form></body></html>`,
+  // one client-rendered form fronting two gated endpoints (the shop-site checkout shape)
   '/page-two-endpoints.html': `<html><body><form id="checkout-form"><input type="hidden" name="formType" value="contact"><div id="turnstile-checkout"></div><div id="turnstile-cart-track"></div></form><script>const turnstileSiteKey = "${REAL_KEY}";</script></body></html>`,
   // a site whose login refuses a cross-site POST (no Origin, or one off its own host) BEFORE the bot gate
   '/page-same-origin.html': `<html><body><form id="login-form" method="post" action="/api/same-origin-reject"><div class="cf-turnstile" data-sitekey="${REAL_KEY}"></div></form></body></html>`,
@@ -419,7 +423,7 @@ function runCli(extraEnv, script = fileURLToPath(new URL('./check.mjs', import.m
 {
   const r = await runCli({
     URLS: `${BASE}/page-routed.html`, FAIL_ON_CRITICAL: 'true',
-    FORM_ENDPOINTS: '[data-epn-form="contact"] => /api/routed-reject expect=turnstile_failed',
+    FORM_ENDPOINTS: '[data-site-form="contact"] => /api/routed-reject expect=turnstile_failed',
   });
   check('e2e routed: hidden formType reaches the bot gate → exit 0', r.code === 0, `${r.stderr} ${r.summary}`);
   check('e2e routed: gate signature present in reject', r.summary.includes('hard reject') && r.summary.includes('signature "turnstile_failed" present'), r.summary);

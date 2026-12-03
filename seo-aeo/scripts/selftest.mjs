@@ -208,7 +208,7 @@ console.log('\n# external-webfont (T1) — HEADLESS-ASTRO §7d: webfonts are sel
   one('Typekit stylesheet', '<link rel="stylesheet" href="https://use.typekit.net/abc1def.css">', /use\.typekit\.net/);
   one('Typekit p.typekit.net preconnect, upper-cased host', '<link rel="preconnect" href="https://P.TYPEKIT.NET">', /p\.typekit\.net/);
   one('<noscript> fallback link (a JS-disabled visitor loads it)', `<noscript><link rel="stylesheet" href="${GF}"></noscript>`, /fonts\.googleapis\.com/);
-  // the EPN shape: preconnect x2 + css link + noscript copy + @import → ONE finding, counted, URLs capped at 3 distinct
+  // the agency-site shape: preconnect x2 + css link + noscript copy + @import → ONE finding, counted, URLs capped at 3 distinct
   {
     const x = fw(`<link rel="stylesheet" href="${GF}"><link rel="stylesheet" href="${GF}"><link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/cssA"><link rel="stylesheet" href="https://fonts.googleapis.com/cssB"><style>@import url(https://fonts.googleapis.com/cssC);</style><noscript><link rel="stylesheet" href="${GF}"></noscript>`);
     check('many references (one URL three times, incl. <noscript>) → still ONE finding, count = 8 (references, not distinct URLs), both hosts named', x.length === 1 && /8 reference\(s\) to fonts\.googleapis\.com, fonts\.gstatic\.com/.test(x[0].msg), JSON.stringify(x));
