@@ -12,8 +12,9 @@ workflow — so the logic lives **here**, not duplicated per repo.
 > canonical (`~/.claude`, private — infra playbooks) can't serve that role.
 
 > **Home:** `creme-ypsilon/ci-actions` since 2026-12-03, moved from `mvalasis/ci-actions`.
-> GitHub redirects the old name for git and the API; a workflow `uses:` on the old name was
-> never tested, and every caller moved its refs the same day. Never create a new `ci-actions`
+> GitHub redirects the old name, a workflow `uses:` included: a re-run on a commit still on
+> `mvalasis/ci-actions/<action>@v1` downloaded the current `v1` (2026-12-03), though every caller
+> moved its refs that day. Never create a new `ci-actions`
 > repo under `mvalasis`: it would end that redirect, and a caller still on the old name would
 > run that repo's code. A caller whose Actions settings allow only specified actions must list
 > `creme-ypsilon/ci-actions/*@*`; the old owner passed there implicitly, as the caller's own.
