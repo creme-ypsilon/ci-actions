@@ -31,7 +31,10 @@ Exit status:
 Policy (tuned so external rot never cries wolf on a weekly cron):
   * INTERNAL link/image not OK            -> FATAL (our own site must work)
   * EXTERNAL link returning 404 or 410    -> FATAL (clearly dead outbound)
-  * EXTERNAL anything else not OK         -> WARN  (timeout / 5xx / no-conn)
+  * EXTERNAL anything else not OK         -> WARN  (timeout / 5xx / no-conn), after
+                                             status()'s retries: HEAD then GET, a
+                                             re-check, and for "no response at all" one
+                                             more GET as a different client
   * ANY response with a WAF fingerprint   -> REVIEW (status untrusted: a block
                                                     or challenge, not a verdict)
   * a SITEMAP PAGE's own response         -> graded exactly as a link to it
@@ -41,6 +44,14 @@ Policy (tuned so external rot never cries wolf on a weekly cron):
 REVIEW URLs (WAF-fronted, status unknowable from a datacenter IP) are written
 to linkcheck-review.txt and are NON-fatal — an out-of-band browser verifier on
 a residential IP gives the real verdict.
+
+What the report (stdout — the caller's issue body and step summary) lists, and
+what it counts: every FATAL row, in full, first; every REVIEW row on the
+internal host (a WAF answering for our OWN page); then ONE line each for the
+external WARNs and the external REVIEWs — a count, with the kinds for WARN, and a
+pointer. The rows themselves go to stderr (the run log) and to linkcheck-warn.txt
+/ linkcheck-review.txt, uploaded as the `linkcheck-review` artifact. Verdicts and
+exit status are not touched by any of this.
 
 Excludes (never checked): WP internals (xmlrpc/wp-admin/wp-login/wp-json),
 the Cloudflare /cdn-cgi/ email-obfuscation shim, Woo action URLs
@@ -56,10 +67,18 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from urllib.parse import urldefrag, urljoin, urlsplit
 
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36")
+# The last attempt on a URL that never answered (status()): a DIFFERENT client — another
+# browser family, the headers a browser sends, HTTP/1.1 only. Datacenter-IP bot filters and
+# flaky HTTP/2 edges drop the first profile's connection and wave the second through.
+UA_ALT = "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0"
+ALT_ARGS = ["--http1.1", "-H", "Accept: text/html,application/xhtml+xml,*/*;q=0.8",
+            "-H", "Accept-Language: en-US,en;q=0.9"]
+RETRY_PAUSE = 2.0   # seconds before that attempt (selftest.py sets it to 0)
 TOKEN = os.environ.get("VERIFY_HOMEPAGE_TOKEN", "")
 INTERNAL = os.environ.get("LINKCHECK_HOST", "")
 WORKERS = int(os.environ.get("LINKCHECK_WORKERS", "10"))
@@ -184,25 +203,25 @@ def _token_args(url):
     return ["-H", "@" + _token_header()] if (TOKEN and is_internal(url)) else []
 
 
-def _hop(url, method, body_path=None):
+def _hop(url, method, body_path=None, alt=False):
     """One curl request, redirects NOT followed. Token attached iff `url` is
     internal. `method` is [] (GET) or ["-I"] (HEAD). When `body_path` is set the
     response body is written there (each hop overwrites it, so after the chain it
     holds the FINAL page). Returns (http_code:int, next_url:str, header_text:str);
-    http_code 0 = no response. `next_url` is curl's resolved absolute redirect
+    http_code 0 = no response. `alt` sends the UA_ALT / ALT_ARGS client profile. `next_url` is curl's resolved absolute redirect
     target (handles relative Location), empty on a non-redirect."""
     out = "/dev/null" if body_path is None else body_path
-    cmd = ["curl", "-sS", "-A", UA, "--max-time", "25", "-o", out, "-D", "-",
+    cmd = ["curl", "-sS", "-A", UA_ALT if alt else UA, "--max-time", "25", "-o", out, "-D", "-",
            "-w", "\n__LC__%{http_code} %{redirect_url}"]
     if body_path is not None:
         cmd.append("--compressed")   # decode Content-Encoding for the body we keep (fetch_html)
-    cmd += _token_args(url) + method + [url]
+    cmd += (ALT_ARGS if alt else []) + _token_args(url) + method + [url]
     out_s = subprocess.run(cmd, capture_output=True, env=_curl_env()).stdout.decode("utf-8", "ignore")
     m = re.search(r"__LC__(\d{3}) (\S*)\s*$", out_s)
     return (int(m.group(1)) if m else 0), (m.group(2) if (m and m.group(2)) else ""), out_s
 
 
-def _follow(start_url, method, body_path=None):
+def _follow(start_url, method, body_path=None, alt=False):
     """Follow redirects manually, re-scoping the token at each hop. Returns
     (final_http_code, concatenated header text of every hop) — the all-hops
     concat preserves the prior `-L -D -` behaviour the WAF fingerprint keys on.
@@ -210,7 +229,7 @@ def _follow(start_url, method, body_path=None):
     a loop is treated as no-final-answer exactly like the old `-L --max-redirs`."""
     url, hdrs = start_url, []
     for _ in range(MAX_HOPS):
-        code, nxt, out_s = _hop(url, method, body_path)
+        code, nxt, out_s = _hop(url, method, body_path, alt)
         hdrs.append(out_s)
         if 300 <= code < 400 and nxt:
             url = nxt
@@ -269,7 +288,13 @@ def status(url):
     so the status is untrusted. HEAD first, GET fallback for HEAD-hostile codes.
     Redirects are followed manually (_follow), so the token never rides a cross-
     host hop, and `hdrs` accumulates EVERY hop's headers — the WAF fingerprint
-    still fires on a block emitted at any hop, as the old `-L -D -` dump did."""
+    still fires on a block emitted at any hop, as the old `-L -D -` dump did.
+
+    A URL that STILL gave no response after HEAD, GET, and the re-check of both gets
+    one last GET as a different client (UA_ALT, HTTP/1.1, browser headers) after
+    RETRY_PAUSE: a transient reset or a bot filter that drops one client profile
+    stops being a `conn-fail` WARN row. A real answer, 404 and 410 included, is
+    never retried."""
     code, hdrs = _follow(url, ["-I"])
     if code in (0, 403, 405, 500, 501):  # HEAD-hostile (incl. flaky CF 500-on-HEAD) — confirm with GET
         g_code, g_hdrs = _follow(url, [])
@@ -281,6 +306,11 @@ def status(url):
             r_code, r_hdrs = _follow(url, [])
         if r_code:
             code, hdrs = r_code, r_hdrs
+    if code == 0:                          # no response at all, four tries in
+        time.sleep(RETRY_PAUSE)
+        a_code, a_hdrs = _follow(url, [], alt=True)
+        if a_code:
+            code, hdrs = a_code, a_hdrs
     return code, bool(WAF_BLOCK_RE.search(hdrs))
 
 
@@ -347,13 +377,14 @@ def main():
     def shown(url):
         return url.replace("`", "%60")
 
-    def show(title, rows):
-        print(f"\n{title} ({len(rows)})")
+    def show(title, rows, out=None):
+        out = out or sys.stdout
+        print(f"\n{title} ({len(rows)})", file=out)
         for url, code in rows:
             srcs = sorted(shown(s) for s in targets.get(url, ()))
             where = ", ".join((["sitemap"] if url in graded_pages else []) + srcs[:1])
             where += f" (+{len(srcs) - 1} more)" if len(srcs) > 1 else ""
-            print(f"  [{code or 'conn-fail'}] {shown(url)}\n      on: {where}")
+            print(f"  [{code or 'conn-fail'}] {shown(url)}\n      on: {where}", file=out)
 
     # REVIEW queue: URLs whose CI status can't be trusted (WAF-fronted). Written
     # for the out-of-band browser verifier (residential IP); NON-fatal so the
@@ -361,16 +392,45 @@ def main():
     if review:
         with open("linkcheck-review.txt", "w", encoding="utf-8") as f:
             f.write("\n".join(url for url, _ in review) + "\n")
+    # The WARN rows, whole, for the same artifact: the report below only counts them.
+    if warn:
+        with open("linkcheck-warn.txt", "w", encoding="utf-8") as f:
+            f.write("".join(f"[{code or 'conn-fail'}] {shown(url)}\n" for url, code in warn))
+
+    # What the report lists and what it only counts. The report is the caller's
+    # issue body and step summary, read weekly for the FATAL rows; an external
+    # that blocks datacenter IPs (airlines, CDNs, EU portals) is the same 15-30
+    # rows every week and buried the real ones (a caller's issue, 2026-12). So the
+    # report LISTS every FATAL, and every REVIEW on our OWN host (its WAF answering
+    # for our own page is a fault in our bypass, not an airline's bot filter), and
+    # COUNTS the rest: every row is in the run log (stderr) and in the artifact.
+    own_review = [r for r in review if is_internal(r[0])]
+    ext_review = [r for r in review if not is_internal(r[0])]
+    if warn:
+        show("WARN (external, non-fatal) — full list", warn, sys.stderr)
+    if ext_review:
+        show("REVIEW (external, WAF status untrusted) — full list", ext_review, sys.stderr)
 
     print(f"\n=== link check: {len(results)} checked ({len(graded_pages)} sitemap pages + "
           f"{len(links)} other links/images) | "
           f"{len(fatal)} fatal | {len(warn)} warn | {len(review)} review ===")
-    if warn:
-        show("WARN (external, non-fatal)", warn)
-    if review:
-        show("REVIEW (WAF status untrusted — verify in a browser)", review)
     if fatal:
         show("FATAL (broken)", fatal)
+    if own_review:
+        show("REVIEW (our own host, WAF status untrusted — verify in a browser)", own_review)
+    if warn:
+        kinds = {}
+        for _, code in warn:
+            k = f"HTTP {code}" if code else "conn-fail"
+            kinds[k] = kinds.get(k, 0) + 1
+        by = ", ".join(f"{n} {k}" for k, n in sorted(kinds.items(), key=lambda kv: (-kv[1], kv[0])))
+        print(f"\nWARN: {len(warn)} external URL(s) not OK after retries ({by}); not failing the run. "
+              "Every row: the run log and linkcheck-warn.txt in the linkcheck-review artifact.")
+    if ext_review:
+        print(f"\nREVIEW: {len(ext_review)} external URL(s) behind a WAF, status untrusted from "
+              "CI; not failing the run. Every URL: the run log and linkcheck-review.txt in the "
+              "linkcheck-review artifact.")
+    if fatal:
         print("\nlink check: FAIL")
         sys.exit(1)
     print(f"\nlink check: PASS{f' — {len(review)} queued for browser review' if review else ''}")

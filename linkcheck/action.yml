@@ -3,7 +3,8 @@ description: >-
   Curl-based broken-link / image / outbound crawl of a WordPress site,
   driven by its Rank Math sitemap. A broken internal link/image, a sitemap
   page that itself 404s/500s, or a dead outbound (404/410) fails the step;
-  flaky externals are non-fatal. Can open and auto-close a GitHub issue
+  flaky externals are non-fatal and only counted in the report (rows in the run
+  log and the linkcheck-review artifact). Can open and auto-close a GitHub issue
   with the broken-link report.
 
 inputs:
@@ -172,12 +173,12 @@ runs:
       # expansion failed.
       run: |
         set -o pipefail
-        # Clear both side files FIRST. A stale linkcheck-review.txt from an earlier
+        # Clear the side files FIRST. A stale linkcheck-review.txt (or -warn.txt) from an earlier
         # invocation in the same job would be re-uploaded under the same artifact
         # name (upload-artifact@v4 rejects a duplicate name, so the second one 409s),
         # and a stale linkcheck-verdict.txt would let a SKIPPED crawl look like it
         # ran. The selftest's unset-verdict pass depends on that file's ABSENCE.
-        rm -f linkcheck-review.txt linkcheck-verdict.txt
+        rm -f linkcheck-review.txt linkcheck-warn.txt linkcheck-verdict.txt
         set +e
         python3 "${{ github.action_path }}/scripts/linkcheck.py" - < pages.txt | tee linkcheck-report.txt
         rc=${PIPESTATUS[0]}
@@ -280,12 +281,16 @@ runs:
         path: .linkcheck-baseline.json
         key: linkcheck-baseline-v1-${{ inputs.host }}-${{ github.run_id }}
 
-    - name: Upload the REVIEW queue (WAF-fronted URLs to verify out-of-band)
+    # The report names FATAL rows and only COUNTS the external WARN and REVIEW ones
+    # (v1.33.0); the rows are here and in the run log. Artifact name unchanged.
+    - name: Upload the REVIEW queue (WAF-fronted URLs to verify out-of-band) and the WARN list
       if: ${{ always() }}
       uses: actions/upload-artifact@v4
       with:
         name: linkcheck-review
-        path: linkcheck-review.txt
+        path: |
+          linkcheck-review.txt
+          linkcheck-warn.txt
         if-no-files-found: ignore
         retention-days: 14
 

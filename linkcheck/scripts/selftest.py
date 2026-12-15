@@ -81,6 +81,7 @@ def _record(server, handler):
     with REC_LOCK:
         REC.append({"server": server, "method": handler.command,
                     "path": urlsplit(handler.path).path,
+                    "ua": handler.headers.get("User-Agent"),
                     "token": handler.headers.get("X-Verify-Source")})
 
 
@@ -156,10 +157,25 @@ def _make_handler(label):
             else:
                 self._status(404, b"<html>no such fixture</html>")
 
+        def _conn(self, name):
+            """/conn/drop-chrome answers only a client that is not the first profile
+            (UA_ALT) and closes the connection on the first one with no reply at all,
+            as a bot filter on a datacenter IP does; /conn/drop never answers;
+            /conn/404 answers 404 to anyone."""
+            ua = self.headers.get("User-Agent", "")
+            if name == "404":
+                self._status(404, b"<html>gone</html>")
+            elif name == "drop-chrome" and "Firefox" in ua:
+                self._ok(b"<html>alive</html>")
+            else:
+                self.close_connection = True      # no status line: curl reports "empty reply"
+
         def _serve(self):
             _record(label, self)
             p = urlsplit(self.path).path
-            if p in ("/to-external", "/to-external.xml"):   # 3xx off-host (.xml: a sitemap's)
+            if p.startswith("/conn/"):   # a connection closed with no reply, or a real status (v1.33.0)
+                self._conn(p[len("/conn/"):])
+            elif p in ("/to-external", "/to-external.xml"):   # 3xx off-host (.xml: a sitemap's)
                 self._redirect(f"http://127.0.0.1:{EXT_PORT}/ext-landing"
                                + p[len("/to-external"):])
             elif p == "/gz-html":        # Content-Encoding: gzip — fetch_html must decode it
@@ -478,7 +494,8 @@ def page_outcome_checks(linkcheck):
         review = open(rq, encoding="utf-8").read() if os.path.exists(rq) else ""
         shutil.rmtree(tmp, True)
         summary = next((ln for ln in r.stdout.splitlines() if ln.startswith("=== link check:")), "")
-        fatal = r.stdout.split("FATAL (broken)")[1] if "FATAL (broken)" in r.stdout else ""
+        fatal = (re.split(r"\n\n(?=\S)", r.stdout.split("FATAL (broken)")[1])[0]
+                 if "FATAL (broken)" in r.stdout else "")
         return r, summary, fatal, review
 
     def listed(section, code, path, on):
@@ -513,6 +530,120 @@ def page_outcome_checks(linkcheck):
           "link check: 5 checked " in summary and "| 1 fatal |" in summary
           and "| 1 review ===" in summary)
     check("…and the one dead page still fails the run (exit 1)", r.returncode == 1)
+
+
+def retry_checks(linkcheck):
+    """A URL that gave no response is retried as another client before it is graded (v1.33.0).
+
+    A `conn-fail` WARN is a datacenter-IP bot filter or a flaky edge as often as a dead
+    host, and the caller's weekly issue carried ~17 of them, the same ones every week.
+    status() already tried HEAD, then GET, then both again; a URL with STILL no answer
+    now gets one last GET as another client (UA_ALT: another browser, HTTP/1.1, browser
+    headers). Pinned over real sockets: a server that drops the first profile's
+    connection and answers the second, one that never answers, and one that answers 404,
+    which is a verdict and never retried: a dead external stays FATAL."""
+    print("linkcheck.py — a URL with no response is retried as another client (v1.33.0)")
+    ext = f"http://127.0.0.1:{EXT_PORT}"
+
+    def go(base, path):
+        REC.clear()
+        url = base + path
+        code, blocked = linkcheck.status(url)
+        mine = [r for r in REC if r["path"] == path]
+        return url, code, linkcheck.verdict(url, code, blocked), mine
+
+    url, code, v, mine = go(ext, "/conn/drop-chrome")
+    check("a connection dropped for the first profile and answered for UA_ALT: 200, graded ok, "
+          "no WARN", code == 200 and v == "ok")
+    check("…it took HEAD, GET, the re-check's HEAD and GET, then ONE GET as UA_ALT",
+          [r["method"] for r in mine] == ["HEAD", "GET", "HEAD", "GET", "GET"]
+          and [r["ua"] for r in mine] == [linkcheck.UA] * 4 + [linkcheck.UA_ALT])
+
+    url, code, v, mine = go(ext, "/conn/drop")
+    check("a URL that never answers is still a conn-fail WARN after the retry: code 0, warn, "
+          "never fatal", code == 0 and v == "warn")
+    check("…and the retry is ONE attempt, not a loop: 5 requests (2 HEAD, 3 GET)",
+          len(mine) == 5 and sum(r["method"] == "HEAD" for r in mine) == 2)
+
+    url, code, v, mine = go(ext, "/conn/404")
+    check("an external that answers 404 stays FATAL (a carrier's page that is gone for good)",
+          code == 404 and v == "fatal")
+    check("…and a real answer is not retried: one HEAD, nothing else", [r["method"] for r in mine] == ["HEAD"])
+
+    url, code, v, _ = go(f"http://localhost:{INT_PORT}", "/conn/drop")
+    check("our own host that never answers is still FATAL after the retry", code == 0 and v == "fatal")
+    url, code, v, _ = go(f"http://localhost:{INT_PORT}", "/conn/drop-chrome")
+    check("…and one the retry reaches is ok (the retry also saves a false FATAL)", code == 200 and v == "ok")
+
+
+def noise_checks(linkcheck):
+    """The report lists the FATAL rows and only COUNTS the external WARN and REVIEW ones (v1.33.0).
+
+    A caller's weekly issue listed 6 FATAL rows among ~17 `conn-fail` WARN rows and ~13
+    REVIEW rows (airlines, CDNs, an EU portal answering 202 behind a WAF): the same ones
+    every week, from a datacenter IP, burying the six. Driven through the REAL main()
+    with its fetches replaced, shaped like that issue."""
+    print("\n# the report: FATAL listed first, external WARN and REVIEW counted (v1.33.0)")
+    page = "http://www.localhost/hub/"
+    dead = [f"http://www.localhost/gone-{i}/" for i in range(4)] + [
+        "https://carrier.example.net/", "https://old.example.org/page"]
+    warn = [f"https://airline-{i:02d}.example.com/booking/" for i in range(17)]
+    waf = [f"https://cdn-{i:02d}.example.com/policy" for i in range(13)]
+    links = dead + warn + waf
+    verdicts = {u: (404, False) for u in dead[:5]}
+    verdicts[dead[5]] = (410, False)
+    verdicts.update({u: (0, False) for u in warn})
+    verdicts.update({u: (202 if i % 2 else 403, True) for i, u in enumerate(waf)})
+    out, err, files, rc = _run_main(linkcheck, [page], lambda u: (200, False, _html(links)),
+                                    lambda u: verdicts[u])
+    check("the weekly-issue shape: 6 fatal, 17 warn, 13 review: the run FAILS (exit 1)",
+          rc == 1 and "| 6 fatal | 17 warn | 13 review ===" in out and "link check: FAIL" in out)
+    check("…every FATAL row is listed in full, with its `on:` page (an external 404 and a 410 too)",
+          all(f"] {u}\n      on: {page}" in out for u in dead) and "FATAL (broken) (6)" in out)
+    check("…no external WARN or REVIEW URL is a row of the report, and no `conn-fail` row",
+          not any(u in out for u in warn + waf) and "[conn-fail]" not in out)
+    check("…each is ONE line with its count, the kinds, and where the rows are",
+          "\nWARN: 17 external URL(s) not OK after retries (17 conn-fail); not failing the run. "
+          "Every row: the run log and linkcheck-warn.txt in the linkcheck-review artifact.\n" in out
+          and "\nREVIEW: 13 external URL(s) behind a WAF, status untrusted from CI; not failing "
+          "the run." in out)
+    check("…FATAL comes first: before both notes, and they before the verdict line",
+          out.index("FATAL (broken)") < out.index("\nWARN: ") < out.index("\nREVIEW: ")
+          < out.index("\nlink check: FAIL"))
+    check("…the run log (stderr) holds every one of the 30 rows",
+          all(f"] {u}\n" in err for u in warn + waf) and err.count("[conn-fail]") == 17)
+    check("…and the artifact files hold them: linkcheck-warn.txt 17 rows, linkcheck-review.txt 13 URLs",
+          sorted(files.get("linkcheck-warn.txt", "").split("\n")[:-1])
+          == sorted(f"[conn-fail] {u}" for u in warn)
+          and sorted(files.get("linkcheck-review.txt", "").split()) == sorted(waf))
+
+    # The kinds are told apart in the count, and a warning never fails the run.
+    mixed = {warn[0]: (0, False), warn[1]: (0, False), warn[2]: (500, False), warn[3]: (503, False),
+             warn[4]: (500, False)}
+    out, _, _, rc = _run_main(linkcheck, [page], lambda u: (200, False, _html(list(mixed))),
+                              lambda u: mixed[u])
+    check("only WARN and REVIEW: exit 0, PASS, and the kinds are counted "
+          "(503 is an accepted code, so it is no WARN)",
+          rc == 0 and "link check: PASS" in out and "FATAL" not in out
+          and "WARN: 4 external URL(s) not OK after retries (2 HTTP 500, 2 conn-fail);" in out)
+
+    # Our own host answering with a WAF challenge is not an airline's bot filter.
+    own = "http://www.localhost/behind-the-waf/"
+    out, _, files, rc = _run_main(linkcheck, [page], lambda u: (200, False, _html([own, waf[0]])),
+                                  lambda u: (403, True))
+    check("a REVIEW on our OWN host is listed by name, an external one is counted",
+          "REVIEW (our own host, WAF status untrusted — verify in a browser) (1)\n"
+          f"  [403] {own}\n      on: {page}" in out and waf[0] not in out
+          and "\nREVIEW: 1 external URL(s)" in out and rc == 0)
+    check("…both are in linkcheck-review.txt for the verifier",
+          sorted(files.get("linkcheck-review.txt", "").split()) == sorted([own, waf[0]]))
+
+    # A quiet run says nothing and leaves no files.
+    out, err, files, rc = _run_main(linkcheck, [page], lambda u: (200, False, _html([waf[0]])),
+                                    lambda u: (200, False))
+    check("a clean run: no WARN or REVIEW line, no side file, nothing on stderr's list",
+          rc == 0 and "WARN" not in out.replace("0 warn", "") and "REVIEW" not in out.replace("0 review", "")
+          and files == {} and "full list" not in err)
 
 
 SM_NS = 'xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"'
@@ -765,6 +896,7 @@ def main():
     os.environ["VERIFY_HOMEPAGE_TOKEN"] = TOKEN
     os.environ["LINKCHECK_WORKERS"] = "2"
     linkcheck = _load("linkcheck", "linkcheck.py")
+    linkcheck.RETRY_PAUSE = 0              # the pause before the last attempt, not under test
     sitemap = _load("sitemap_urls", "sitemap-urls.py")
 
     extraction_checks(linkcheck)
@@ -826,6 +958,7 @@ def main():
           not linkcheck.is_internal("http://localhost.evil.com/x"))
 
     page_outcome_checks(linkcheck)
+    retry_checks(linkcheck)
 
     print("sitemap-urls.py — fetch() host-gated, per-hop token scoping")
     sitemap._seed_allowed("localhost")
@@ -859,6 +992,7 @@ def main():
 
     crash_guard_checks()
     crawl_floor_checks()
+    noise_checks(linkcheck)
     fence_checks(linkcheck)
     issue_body_checks(linkcheck)
     step_summary_checks(linkcheck)
@@ -869,7 +1003,8 @@ def main():
         raise SystemExit(1)
     print("PASS — token scoping, sitemap pages graded on their own response, the "
           "hostile-sitemap refusals, a missing sitemap named by its response, "
-          "crash-guard attribution, the crawl-size floor, the "
+          "crash-guard attribution, the crawl-size floor, the report's "
+          "FATAL-first noise cut and the retry before a conn-fail, the "
           "issue-body cap and the step-summary cap hold.")
 
 
@@ -1297,25 +1432,32 @@ def _html(links):
     return "<html>" + "".join(f'<a href="{u}">x</a>' for u in links) + "</html>"
 
 
-def _report_of(linkcheck, pages, page_of, link_of=lambda url: (200, False)):
-    """The REAL linkcheck.main()'s report for `pages`, its fetches replaced:
-    page_of(url) -> (code, blocked, html), link_of(url) -> (code, blocked)."""
+def _run_main(linkcheck, pages, page_of, link_of=lambda url: (200, False)):
+    """The REAL linkcheck.main() on `pages`, its fetches replaced: page_of(url) ->
+    (code, blocked, html), link_of(url) -> (code, blocked). Returns (stdout, stderr,
+    the side files it wrote {name: text}, its exit status)."""
     saved = linkcheck.fetch_html, linkcheck.status, sys.argv, os.getcwd()
-    tmp, out = tempfile.mkdtemp(prefix="lc-selftest-tmp."), io.StringIO()
+    tmp, out, err, rc, files = tempfile.mkdtemp(prefix="lc-selftest-tmp."), io.StringIO(), io.StringIO(), 0, {}
     try:
         linkcheck.fetch_html, linkcheck.status = page_of, link_of
         sys.argv = ["linkcheck.py", *pages]
         os.chdir(tmp)                      # main() writes linkcheck-review.txt here
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
                 linkcheck.main()
-            except SystemExit:
-                pass
+            except SystemExit as e:
+                rc = e.code or 0
+        files = {n: open(n, encoding="utf-8").read() for n in os.listdir(tmp)}
     finally:
         linkcheck.fetch_html, linkcheck.status, sys.argv = saved[:3]
         os.chdir(saved[3])
         shutil.rmtree(tmp, True)
-    return out.getvalue()
+    return out.getvalue(), err.getvalue(), files, rc
+
+
+def _report_of(linkcheck, pages, page_of, link_of=lambda url: (200, False)):
+    """The REAL linkcheck.main()'s report (stdout) for `pages`; see _run_main."""
+    return _run_main(linkcheck, pages, page_of, link_of)[0]
 
 
 def _at_the_cap(linkcheck, wrap, cap):
@@ -1542,24 +1684,44 @@ def issue_body_checks(linkcheck, ay=None, action_path=None):
     check("site down, an issue already open: it COMMENTS, with the same capped body",
           verb == b"issue comment 17" and comment == body)
 
-    # (2) The report prints WARN first. A flood of flaky externals must not crowd
-    #     out the broken links the issue is about.
+    # (2) The report prints FATAL first (v1.33.0). A flood of rows that are not
+    #     broken links must not crowd out the ones that are: the external WARN and
+    #     REVIEW rows are only counted, and a flood of REVIEW rows on our OWN host,
+    #     which are listed, is what the cut drops first.
     dead = [_page_url(i) for i in range(100)]
+    hubs = {_page_url(100 + k): [_page_url(1000 + j) for j in range(k, 630, 10)] for k in range(10)}
+    report = _report_of(linkcheck, dead + list(hubs),
+                        lambda u: (200, False, _html(hubs[u])) if u in hubs else (404, False, ""),
+                        lambda u: (403, True))
+    want = _rows(_fenced(report))
+    review = [r for s, r in want if s.startswith("REVIEW")]
+    check("REVIEW flood: 100 FATAL rows, then 630 REVIEW rows of our own host, over 60,000 "
+          "bytes on their own",
+          [len([r for s, r in want if _rank(s) == k]) for k in range(3)] == [100, 630, 0]
+          and _rank(want[0][0]) == 0 and len("\n".join(review).encode()) > 60000)
+    got = capped("REVIEW flood", report, post(report)[2])
+    kept = [len([r for s, r in got if _rank(s) == k]) for k in range(3)]
+    check(f"REVIEW flood: every FATAL row is kept, the cut falls inside REVIEW (kept {kept})",
+          kept[0] == 100 and 0 < kept[1] < 630)
+
+    # (2b) The weekly-issue flood: the same 100 dead pages, 600 external WARN rows and
+    #      30 external REVIEW rows. None of them is a row of the report, so it is far
+    #      under the cap and posts whole: FATAL in full, two count lines.
     hubs = {_page_url(100 + k): [_ext_url(j) for j in range(k, 630, 10)] for k in range(10)}
     waf = {_ext_url(j) for j in range(30)}
     report = _report_of(linkcheck, dead + list(hubs),
                         lambda u: (200, False, _html(hubs[u])) if u in hubs else (404, False, ""),
                         lambda u: (403, True) if u in waf else (500, False))
     want = _rows(_fenced(report))
-    warn = [r for s, r in want if s.startswith("WARN")]
-    check("WARN flood: 100 FATAL, 30 REVIEW and 600 WARN rows, the WARN ones printed first "
-          "and over 60,000 bytes on their own",
-          [len([r for s, r in want if _rank(s) == k]) for k in range(3)] == [100, 30, 600]
-          and _rank(want[0][0]) == 2 and len("\n".join(warn).encode()) > 60000)
-    got = capped("WARN flood", report, post(report)[2])
-    kept = [len([r for s, r in got if _rank(s) == k]) for k in range(3)]
-    check(f"WARN flood: every FATAL and REVIEW row is kept, the cut falls inside WARN "
-          f"(kept {kept})", kept[:2] == [100, 30] and 0 < kept[2] < 600)
+    check("external flood: 100 FATAL rows and not one WARN or REVIEW row, though 630 external "
+          "URLs were not OK", [_rank(s) for s, _ in want] == [0] * 100
+          and "| 100 fatal | 600 warn | 30 review ===" in report)
+    verb, _, body = post(report)
+    check("external flood: the issue body is the whole report, byte for byte, FATAL rows and "
+          "the two count lines, far under 60,000 bytes",
+          verb == b"issue create" and body == v1290(report) and len(body) < 60000
+          and "\nWARN: 600 external URL(s) not OK after retries (600 HTTP 500)" in report
+          and "\nREVIEW: 30 external URL(s) behind a WAF" in report)
 
     # (3) The cap counts BYTES, as the trimmer does: a Greek report GitHub would
     #     count as under 60,000 characters is cut too, whatever the locale says.
@@ -1573,8 +1735,9 @@ def issue_body_checks(linkcheck, ay=None, action_path=None):
     report = _report_of(linkcheck, [_page_url(7), _page_url(8)],
                         lambda u: (404, False, "") if u == _page_url(7)
                         else (200, False, _html([_ext_url(1)])), lambda u: (500, False))
-    check("small report: a FATAL row and a WARN row, Greek URLs",
-          [_rank(s) for s, _ in _rows(_fenced(report))] == [2, 0])
+    check("small report: a FATAL row and a one-line WARN count, Greek URLs",
+          [_rank(s) for s, _ in _rows(_fenced(report))] == [0]
+          and "\nWARN: 1 external URL(s) not OK after retries (1 HTTP 500)" in report)
     verb, _, body = post(report)
     check("small report: the new issue's body is v1.29.0's, byte for byte",
           verb == b"issue create" and body == v1290(report))
@@ -1713,29 +1876,29 @@ def step_summary_checks(linkcheck, ay=None, action_path=None):
     check("site down: linkcheck-report.txt is left whole, for the issue step",
           left == down_report.encode())
 
-    # (2) The report prints WARN first. A flood of flaky externals must not crowd
-    #     out the broken links.
+    # (2) The report prints FATAL first (v1.33.0). The external WARN and REVIEW rows
+    #     are only counted; what can still flood it past the cap besides dead pages
+    #     is REVIEW rows on our OWN host, listed, and those are cut before a FATAL row.
     dead = [_page_url(i) for i in range(100)]
-    hubs = {_page_url(100 + k): [_ext_url(j) for j in range(k, 6030, 10)] for k in range(10)}
-    waf = {_ext_url(j) for j in range(30)}
+    hubs = {_page_url(100 + k): [_page_url(10000 + j) for j in range(k, 6030, 10)] for k in range(10)}
     report = _report_of(linkcheck, dead + list(hubs),
                         lambda u: (200, False, _html(hubs[u])) if u in hubs else (404, False, ""),
-                        lambda u: (403, True) if u in waf else (500, False))
+                        lambda u: (403, True))
     want = _rows(_fenced(report))
-    warn = [r for s, r in want if s.startswith("WARN")]
-    check("WARN flood: 100 FATAL, 30 REVIEW and 6,000 WARN rows, the WARN ones printed first "
-          "and over 900,000 bytes on their own",
-          [len([r for s, r in want if _rank(s) == k]) for k in range(3)] == [100, 30, 6000]
-          and _rank(want[0][0]) == 2 and len("\n".join(warn).encode()) > 900000)
-    got = summarized("WARN flood", report, crawl(report)[3])
+    review = [r for s, r in want if s.startswith("REVIEW")]
+    check("REVIEW flood: 100 FATAL rows, then 6,030 REVIEW rows of our own host, over 900,000 "
+          "bytes on their own",
+          [len([r for s, r in want if _rank(s) == k]) for k in range(3)] == [100, 6030, 0]
+          and _rank(want[0][0]) == 0 and len("\n".join(review).encode()) > 900000)
+    got = summarized("REVIEW flood", report, crawl(report)[3])
     kept = [len([r for s, r in got if _rank(s) == k]) for k in range(3)]
-    check(f"WARN flood: every FATAL and REVIEW row is kept, the cut falls inside WARN "
-          f"(kept {kept})", kept[:2] == [100, 30] and 0 < kept[2] < 6000)
+    check(f"REVIEW flood: every FATAL row is kept, the cut falls inside REVIEW (kept {kept})",
+          kept[0] == 100 and 0 < kept[1] < 6030)
 
-    # (3) A clean run can be over the cap too: nothing broken, 6,030 flaky externals.
+    # (3) A clean run can be over the cap too: nothing broken, 6,030 REVIEW rows of our own host.
     clean = _report_of(linkcheck, list(hubs), lambda u: (200, False, _html(hubs[u])),
-                       lambda u: (500, False))
-    check("clean but oversized: 6,030 WARN rows and no FATAL, so PASS, over 900,000 bytes",
+                       lambda u: (403, True))
+    check("clean but oversized: 6,030 REVIEW rows and no FATAL, so PASS, over 900,000 bytes",
           "\nlink check: PASS" in clean and len(v1292(clean)) > 900000)
     rc, _, outputs, summary, _ = crawl(clean)
     check("clean but oversized: the step publishes `clean` and exits 0",
@@ -1781,8 +1944,9 @@ def step_summary_checks(linkcheck, ay=None, action_path=None):
     report = _report_of(linkcheck, [_page_url(7), _page_url(8)],
                         lambda u: (404, False, "") if u == _page_url(7)
                         else (200, False, _html([_ext_url(1)])), lambda u: (500, False))
-    check("small report: a FATAL row and a WARN row, Greek URLs",
-          [_rank(s) for s, _ in _rows(_fenced(report))] == [2, 0])
+    check("small report: a FATAL row and a one-line WARN count, Greek URLs",
+          [_rank(s) for s, _ in _rows(_fenced(report))] == [0]
+          and "\nWARN: 1 external URL(s) not OK after retries (1 HTTP 500)" in report)
     rc, _, _, summary, _ = crawl(report)
     check("small report: the summary is v1.29.2's, byte for byte",
           rc == 1 and summary == v1292(report))
