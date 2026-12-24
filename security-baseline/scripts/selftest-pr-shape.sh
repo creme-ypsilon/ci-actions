@@ -446,9 +446,13 @@ const bad = [];
 // gitleaks: its log and the one run for it, the same argv and the same env — from the scan's own empty
 // --source directory (an absolute path, never `.`), with GIT_DIR and GIT_WORK_TREE set (v1.32.0).
 const GL = new RegExp(`^-C (\\S+) log -p -U0 --text ${before}\\.\\.HEAD \\| env:(.*)$`);
-const gl = lines.filter((l) => / log -p -U0 /.test(l));
+// `-C <source>` is how gitleaks calls git: the scan's own look for trufflehog:ignore (v1.34.0) is a `log -p` too.
+const gl = lines.filter((l) => /^-C \S+ log -p -U0 /.test(l));
 const glm = GL.exec(gl[0] || '');
-if (gl.length !== 2 || gl[0] !== gl[1] || !glm) bad.push(`gitleaks: ${JSON.stringify(gl)}`);
+// The runner cuts an annotation at 4,096 characters, so the env names are compared, never printed whole.
+const [argv, names] = [(l) => l.split(' | env:')[0], (l) => (l.split(' | env:')[1] || '').split(' ')];
+const odd = gl.length === 2 ? names(gl[0]).filter((x) => !names(gl[1]).includes(x)).concat(names(gl[1]).filter((x) => !names(gl[0]).includes(x))) : [];
+if (gl.length !== 2 || gl[0] !== gl[1] || !glm) bad.push(`gitleaks: expected its log twice, alike, saw ${JSON.stringify(gl.map(argv))}; env names only one has: ${odd.join(' ') || 'none'}`);
 else if (!glm[1].startsWith('/') || !/ GIT_DIR /.test(` ${glm[2]} `) || !/ GIT_WORK_TREE /.test(` ${glm[2]} `)) bad.push(`gitleaks' git is not run in an absolute --source with GIT_DIR and GIT_WORK_TREE: ${gl[0]}`);
 // trufflehog: each walk's log, and the one run for it: the walk's commits (<tip> ^<since>), or, for a
 // walk to the root, the very same line.
