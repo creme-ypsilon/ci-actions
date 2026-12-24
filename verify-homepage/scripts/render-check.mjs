@@ -39,6 +39,7 @@ import { TARGET } from './target.mjs';
 import { MOTION } from './motion.mjs';
 import { CONSENT } from './consent.mjs';
 import { requestScope, attachToken } from './request-scope.mjs';
+import { watchNetwork, waitQuiet } from './settle.mjs';
 
 // ---- crash guard — MUST stay the first top-level statement after the imports ----
 // A fault in this tool (Chromium failing to launch, a malformed verify-nav.json, a
@@ -327,6 +328,7 @@ async function newContext(vp, extra = {}) {
 // The only way a page is opened, here and in motion.mjs: the token is in place before the first navigation.
 async function newPage(ctx) {
   const page = await ctx.newPage();
+  watchNetwork(page);
   if (VERIFY_TOKEN) {
     await attachToken(ctx, page, {
       token: VERIFY_TOKEN,
@@ -339,7 +341,7 @@ async function newPage(ctx) {
 
 async function gotoSettle(page, url) {
   const settle = async () => {
-    await page.waitForLoadState('networkidle', { timeout: 8000 }).catch(() => {});
+    await waitQuiet(page, 8000);
     if (WAIT_MS) await page.waitForTimeout(WAIT_MS);
   };
   const res = await page.goto(url, { waitUntil: 'load', timeout: 35000 });

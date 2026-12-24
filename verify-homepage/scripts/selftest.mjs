@@ -43,6 +43,8 @@
 //      number; `fail-on-*` in any case
 //  12. the Tab-walk goes on through a shadow root and an iframe; a 0-height landmark that shows its content is
 //      not collapsed
+//  13. a page is quiet once its network is: a blob: worker stopped before it loaded does not cost the timeout, a
+//      request still under way is waited for
 //
 // Run: node scripts/selftest.mjs (also runs in CI, before the live smoke).
 // Requires: npm ci && npx playwright install chromium.
@@ -1086,7 +1088,7 @@ console.log('\n# crash guard (real render-check.mjs, injected fault)');
       // measurement (no `mode`) gets a clean answer.
       fs.writeFileSync(path.join(stub2, 'index.js'), `
         import fs from 'node:fs';
-        const page = { async goto() {}, async waitForLoadState() {}, async waitForTimeout() {}, url: () => 'https://example.invalid/',
+        const page = { on() {}, async goto() {}, async waitForLoadState() {}, async waitForTimeout() {}, url: () => 'https://example.invalid/',
           async evaluate(fn, arg) {
             if (typeof fn === 'string' && fn.startsWith('/*vh-ux*/')) { fs.appendFileSync(process.env.AFF_CALLS, 'u'); throw new Error('injected ux fault'); }
             if (arg && arg.mode) { fs.appendFileSync(process.env.AFF_CALLS, 'x'); throw new Error('injected affordance fault'); }
@@ -1197,11 +1199,11 @@ function runLive(env) {
 // headers under test.
 async function serve(routes) {
   const seen = [];
-  const server = http.createServer((q, a) => {
+  const server = http.createServer(async (q, a) => {
     const at = q.url.split('?')[0];
     seen.push({ at, token: q.headers['x-verify-source'] || '', cookie: q.headers.cookie || '' });
     const route = routes[at] || [404, { 'content-type': 'text/plain' }, 'not here'];
-    const [status, headers, body] = typeof route === 'function' ? route(q) : route;
+    const [status, headers, body] = await (typeof route === 'function' ? route(q) : route);
     a.writeHead(status, { 'cache-control': 'no-store', ...headers });
     a.end(body);
   });
@@ -1479,6 +1481,55 @@ console.log('\n# a 0-height landmark that shows its content is not collapsed; on
     for (const id of BAD) check(`${id}: still collapsed, at both viewports`, bad.exit === 1 && collapsed(bad, id) === 2, `×${collapsed(bad, id)} ${bad.stdout.slice(0, 900)}`);
   } finally {
     fs.rmSync(nav, { force: true });
+  }
+}
+
+console.log('\n# a page goes quiet — a request whose end is never announced does not cost the whole timeout');
+{
+  // Cloudflare Turnstile does this on every page that carries it: a worker from a blob: URL, stopped before it loaded.
+  const STOPPED = "<script>new Worker(URL.createObjectURL(new Blob(['postMessage(1)'], { type: 'text/javascript' }))).terminate();</script>";
+  const onLoad = (js) => `<script>addEventListener('load', () => { ${js} });</script>`;
+  let answered = 0;
+  const site = await serve({
+    '/worker': [200, HTML, chrome(`<p>text</p>${STOPPED}`)],
+    '/late': [200, HTML, chrome(`<p>text</p>${STOPPED}${onLoad("fetch('/slow').then((r) => r.text())")}`)],
+    '/never': [200, HTML, chrome(`<p>text</p>${onLoad("fetch('/open')")}`)],
+    '/slow': () => new Promise((r) => setTimeout(() => { answered = Date.now(); r([200, HTML, 'slow']); }, 1200)),
+    '/open': () => new Promise(() => {}),
+    '/favicon.ico': [204, {}, ''],
+  });
+  const base = `http://127.0.0.1:${site.port}`;
+  const { chromium } = await import('playwright');
+  const { watchNetwork, waitQuiet } = await import(pathToFileURL(path.join(HERE, 'settle.mjs')).href).catch(() => ({}));
+  const browser = await chromium.launch();
+  try {
+    check('settle.mjs exports watchNetwork and waitQuiet', !!watchNetwork && !!waitQuiet);
+    if (watchNetwork && waitQuiet) {
+      const open = async (p) => {
+        const page = await browser.newPage();
+        watchNetwork(page);
+        await page.goto(base + p, { waitUntil: 'load' });
+        return page;
+      };
+      const worker = await open('/worker');
+      check("control: Playwright's own networkidle never comes there (once it does, settle.mjs can go)",
+        await worker.waitForLoadState('networkidle', { timeout: 2000 }).then(() => false, () => true));
+      check('a stopped blob: worker: the page counts as quiet', (await waitQuiet(worker, 2000)) === true);
+      const late = await open('/late');
+      const quiet = await waitQuiet(late, 6000);
+      check('a request still under way is waited for, then half a second more', quiet === true && answered > 0 && Date.now() - answered >= 450, `quiet=${quiet} answered=${answered} now=${Date.now()}`);
+      check('a request that never ends: the timeout ends the wait', (await waitQuiet(await open('/never'), 1500)) === false);
+    }
+    // The real run: `render` opens the page once and `motion` twice, so waiting out 8 s each time takes over 24 s.
+    for (const [what, env] of [['with a token', { VERIFY_TOKEN: 'selftest-token' }], ['without one', {}]]) {
+      const t0 = Date.now();
+      const r = await runLive({ URLS: `${base}/worker`, CHECKS: 'render,motion', ...env });
+      const took = Date.now() - t0;
+      check(`render-check ${what}: three opens of that page do not wait out their timeouts`, r.exit === 0 && /\*\*PASS\*\*/.test(r.stdout) && took < 16000, `${took} ms, exit=${r.exit} ${r.stderr.slice(0, 200)}`);
+    }
+  } finally {
+    await browser.close();
+    site.close();
   }
 }
 

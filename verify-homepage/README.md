@@ -95,7 +95,7 @@ jobs:
 | `consent-allow` | no | `''` | `consent` only (v1.31.0): comma list of CSS selectors of checkboxes exempt from `consent-prechecked`, for a locked always-on category the detection misses. A selector that matches no checkbox in the banner, or is not CSS, is a note, not a finding. |
 | `max-urls` | no | `12` | Cap the rendered URL count: the first ones listed. A list cut short is a `⚠️` line at the top of the report. |
 | `verify-token` | no | `''` | `X-Verify-Source`, sent **only** to the target host (+ www/apex), judged at every redirect hop — see [The verify token](#the-verify-token). |
-| `wait-ms` | no | `1200` | Settle time after load+networkidle. `0` = none. |
+| `wait-ms` | no | `1200` | Settle time once the page has loaded and its network has been quiet for half a second (8 s at most; a worker's `blob:` script is no network, `scripts/settle.mjs`). `0` = none. |
 | `overflow-tolerance` | no | `2` | Horizontal-overflow slack (px). `0` = none. |
 | `overlap-tolerance` | no | `4` | Landmark-overlap slack (px). `0` = none. |
 

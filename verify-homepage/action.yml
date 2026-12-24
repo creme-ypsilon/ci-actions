@@ -79,7 +79,7 @@ inputs:
     required: false
     default: ''
   wait-ms:
-    description: 'Settle time (ms) after load+networkidle before measuring, for responsive JS / late layout. 0 = no wait; not a number = the default, and the run says so (the same for the two tolerances and cls-budget).'
+    description: 'Settle time (ms) once the page has loaded and its network is quiet, before measuring, for responsive JS / late layout. 0 = no wait; not a number = the default, and the run says so (the same for the two tolerances and cls-budget).'
     required: false
     default: '1200'
   overflow-tolerance:
