@@ -41,22 +41,36 @@ scripts/fit-report.py's, and the cut keeps the verdict line and a collapsed
 crawl's notice; under that it is written byte-identical to before
 (step_summary_checks).
 
+And, after v1.33.0: that a sitemap nobody could read never ends in `clean`
+(pageset_checks); that one dead external host costs three links' time, not all of
+them (dead_host_checks); that links are read as a browser reads them (markup_checks,
+bad_url_checks); that a URL is one argument to curl and one line of the log
+(curl_checks, loc_checks); that both scripts read a host alike, and as curl does
+(host_checks, zone_checks), and share the rule for the token over plain http
+(scheme_checks); and that a caller's input is data to a run: body, and an unusable one
+no verdict (splice_checks, config_checks).
+
 Run: `python3 linkcheck/scripts/selftest.py`  (exit 0 = pass, 1 = a leak/regression)
 """
 import atexit
+import concurrent.futures
 import contextlib
 import http.server
 import importlib.util
+import inspect
 import io
 import os
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import threading
+import types
 from urllib.parse import urlsplit
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -64,6 +78,10 @@ TOKEN = "SELFTEST-SECRET-TOKEN"
 
 INT_PORT = 0   # the "internal" host (localhost) — token-allowed
 EXT_PORT = 0   # the "external" host (127.0.0.1) — must NEVER receive the token
+
+RAW_PORT = 0   # a raw TCP listener on loopback: whatever connects is logged in RAW
+RAW = []
+CURL_CONFIG = ""               # a curl config file only an argument starting -K would read
 
 REC = []                       # [{server, method, path, token}]
 REC_LOCK = threading.Lock()
@@ -80,9 +98,38 @@ def _first_hit(path):
 def _record(server, handler):
     with REC_LOCK:
         REC.append({"server": server, "method": handler.command,
-                    "path": urlsplit(handler.path).path,
+                    "path": urlsplit(handler.path).path, "target": handler.path,
                     "ua": handler.headers.get("User-Agent"),
                     "token": handler.headers.get("X-Verify-Source")})
+
+
+def _locs(root, item, locs):
+    """A sitemap of `locs`, each written as character references so nothing in it is lost."""
+    return (f'<?xml version="1.0"?><{root} {SM_NS}>' + "".join(
+        f"<{item}><loc>" + "".join(c if c.isalnum() else f"&#{ord(c)};" for c in u)
+        + f"</loc></{item}>" for u in locs) + f"</{root}>").encode()
+
+
+def LOC_CHILDREN():
+    return [f"http://localhost:{INT_PORT}/sm-child/none\n::error::INJECTED-1",
+            f"http://localhost:{INT_PORT}/sm-child/none?\r::stop-commands::INJECTED-2",
+            f"http://localhost:{INT_PORT}/sm-child/none?##[error]INJECTED-3",
+            "::error::INJECTED-9",
+            f"file://{os.path.abspath(__file__)}",
+            f"-K{CURL_CONFIG}",
+            f"http://localhost:{INT_PORT}/sitemap.xml"]
+
+
+def LOC_PAGES():
+    return [f"http://localhost:{INT_PORT}/page-a",
+            f"\n  http://localhost:{INT_PORT}/page-b\t\n",     # pretty-printed: a plain URL
+            f"http://localhost:{INT_PORT}/a b\n::error::INJECTED-4",
+            f"http://localhost:{INT_PORT}/f[1-3].pdf"]
+
+
+def ZONE():
+    """The external server's address, with the internal host's name for an IPv6 zone."""
+    return f"http://[::ffff:127.0.0.1%25.localhost]:{EXT_PORT}"
 
 
 def _make_handler(label):
@@ -154,8 +201,48 @@ def _make_handler(label):
                 self._ok(urlset("page-c"), "")
             elif name == "octet.xml.gz":                # a .gz sitemap as a bucket serves it
                 self._ok(_gz.compress(urlset("page-d")), "application/octet-stream")
+            elif name == "encoded.xml.gz":              # curl --compressed hands this one over plain
+                self._status(200, _gz.compress(urlset("page-e")), [("Content-Encoding", "gzip")], "application/xml")
+            elif name == "plain.xml.gz":
+                self._ok(urlset("page-f"), "application/gzip")
+            elif name == "zipped.xml":
+                self._ok(_gz.compress(urlset("page-g")), "application/xml")
+            elif name == "text.xml":                    # a static host with no type for .xml
+                self._ok(b"\xef\xbb\xbf" + urlset("page-h").replace(b"?><", b"?>\n<!-- a > b -->\n<"), "text/plain")
+            elif name == "text.xml.gz":
+                self._ok(_gz.compress(urlset("page-i")), "text/plain")
+            elif name in ("no-ns.xml", "https-ns.xml"):   # the namespace left out, or misspelt
+                wrong = SM_NS.replace("http:", "https:") if name == "https-ns.xml" else ""
+                self._ok((f'<urlset {wrong} xmlns:image="http://www.google.com/schemas/sitemap-image/1.1"><url>'
+                          f'<loc>http://localhost:{INT_PORT}/page-j</loc><image:image><image:loc>http://localhost:'
+                          f'{INT_PORT}/a.jpg</image:loc></image:image></url></urlset>').encode())
+            elif name == "no-ns-index.xml":
+                self._ok(f'<sitemapindex><sitemap><loc>http://localhost:{INT_PORT}/sm-child/no-ns.xml'
+                         '</loc></sitemap></sitemapindex>'.encode())
+            elif name == "xhtml.xml":                   # a soft 404 with an XML prolog
+                self._ok(b'<?xml version="1.0"?>\n<!DOCTYPE html>\n<html><body>&lt;urlset&gt; <urlset></body></html>', html)
             else:
                 self._status(404, b"<html>no such fixture</html>")
+
+        def _lost(self, name):
+            """/lost/index-<child>.xml lists that child, then a good one (page-a). A child is
+            a status (`503`), `once-` and a status served one time only, or a body's kind."""
+            here = f"http://localhost:{INT_PORT}"
+            once = name.startswith("once-") and not _first_hit(self.path)
+            kind = name[len("once-"):] if name.startswith("once-") else name
+            if name.startswith("index-"):
+                self._ok(_locs("sitemapindex", "sitemap", [
+                    f"{here}/lost/{name[len('index-'):]}", f"{here}/sitemap.xml"]), "application/xml")
+            elif once:
+                self._ok(_locs("urlset", "url", [f"{here}/page-late"]), "application/xml")
+            elif kind.startswith("drop"):
+                self.close_connection = True
+            elif kind[:3].isdigit():
+                self._status(int(kind[:3]), b"<html>no sitemap here</html>")
+            elif kind.startswith("doctype"):
+                self._ok(b"<!DOCTYPE urlset><urlset/>", "application/xml")
+            else:                                  # cut off half-way through
+                self._ok(b"<urlset><url><loc>http://localhost/", "application/xml")
 
         def _conn(self, name):
             """/conn/drop-chrome answers only a client that is not the first profile
@@ -178,16 +265,42 @@ def _make_handler(label):
             elif p in ("/to-external", "/to-external.xml"):   # 3xx off-host (.xml: a sitemap's)
                 self._redirect(f"http://127.0.0.1:{EXT_PORT}/ext-landing"
                                + p[len("/to-external"):])
+            elif p in ("/to-zone", "/to-zone.xml"):       # 3xx to EXT, its zone our host's name
+                self._redirect(ZONE() + "/ext-landing" + p[len("/to-zone"):])
             elif p == "/gz-html":        # Content-Encoding: gzip — fetch_html must decode it
                 self._gzip(b'<html><a href="http://sub.localhost/gz-link">x</a></html>')
-            elif p == "/loop":           # self-redirect → exercises the MAX_HOPS cap
-                self._redirect(f"http://localhost:{INT_PORT}/loop")
+            elif p == "/loop":           # our own page that redirects to itself, with a body
+                self._status(301, b'<html><a href="/moved">moved</a></html>',
+                             [("Location", f"http://localhost:{INT_PORT}/loop")])
             elif p == "/to-internal":    # external page that 3xx-redirects back on-host
                 self._redirect(f"http://localhost:{INT_PORT}/int-landing")
             elif p in ("/ext-landing", "/ext-landing.xml"):
                 self._ok(b"<html>EXTERNAL-LANDING</html>")
             elif p in ("/int-landing", "/int-landing.xml"):
                 self._ok(b"<html>INTERNAL-LANDING</html>")
+            elif p == "/to-closed":            # a live host that redirects to one nobody answers on
+                self._redirect("http://127.0.0.1:1/")
+            elif p == "/ext-loop":             # a live host whose page redirects to itself
+                self._redirect(f"http://127.0.0.1:{EXT_PORT}/ext-loop")
+            elif p in ("/ring-a", "/ring-b"):  # two pages that redirect to each other
+                self._redirect("/ring-b" if p == "/ring-a" else "/ring-a")
+            elif p == "/hops":                 # one more redirect every time, never the same URL
+                self._redirect(f"/hops?{int(urlsplit(self.path).query) + 1}")
+            elif p == "/circles":              # in circles for the first client profile alone
+                (self._ok(b"<html>alive</html>") if "Firefox" in self.headers.get("User-Agent", "")
+                 else self._redirect("/circles"))
+            elif p == "/head-loop":            # in circles for a HEAD alone
+                self._redirect(p) if self.command == "HEAD" else self._ok(b"<html>alive</html>")
+            elif p == "/greets":               # sends a new visitor round once, then answers
+                self._redirect(self.path) if _first_hit(self.path) else self._ok(b"<html>GREETED</html>")
+            elif p.startswith("/lost/"):       # a sitemap that could not be read (pageset_checks)
+                self._lost(p[len("/lost/"):])
+            elif p.startswith("/to-gopher"):   # a redirect that leaves http for a raw TCP port
+                self._redirect(f"gopher://127.0.0.1:{RAW_PORT}/_SENT-BY-THE-RUNNER")
+            elif p == "/locs-index.xml":  # child <loc>s that are no plain URL (loc_checks)
+                self._ok(_locs("sitemapindex", "sitemap", LOC_CHILDREN()))
+            elif p == "/locs.xml":        # page <loc>s that are no plain URL (loc_checks)
+                self._ok(_locs("urlset", "url", LOC_PAGES()))
             elif p == "/sitemap.xml":    # end to end: one page on the internal host
                 self._ok(('<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/'
                           'schemas/sitemap/0.9"><url><loc>http://localhost:'
@@ -222,6 +335,9 @@ def _make_handler(label):
                     self._status(500, (nav + "</html>").encode())
                 elif p.startswith("/sm/flaky"):  # one transient edge 502 per path, then 200
                     self._status(502 if _first_hit(p) else 200, (nav + "</html>").encode())
+                elif p == "/sm/token-only":      # an edge that lets only the token through
+                    self._status(200 if self.headers.get("X-Verify-Source") else 403,
+                                 (nav + "</html>").encode())
                 elif p == "/sm/waf":             # a Cloudflare challenge on our own page
                     self._status(403, b"<html>Just a moment...</html>",
                                  [("cf-mitigated", "challenge")])
@@ -240,6 +356,25 @@ def _make_handler(label):
         def log_message(self, *a):
             pass
     return H
+
+
+def _start_raw():
+    """A TCP listener that logs what each connection sends it. Returns its port."""
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    s.listen(8)
+
+    def loop():
+        while True:
+            conn, _ = s.accept()
+            conn.settimeout(2)
+            try:
+                RAW.append(conn.recv(200))
+            except OSError:
+                RAW.append(b"")
+            conn.close()
+    threading.Thread(target=loop, daemon=True).start()
+    return s.getsockname()[1]
 
 
 def _start(label):
@@ -375,7 +510,7 @@ def extraction_checks(linkcheck):
     """A templating DIRECTIVE is not a link.
 
     `\\bhref=` / `\\bsrc=` also match INSIDE a longer attribute name, because `-`
-    satisfies `\\b`. Every client-side dialect then donates its expressions to the
+    satisfies `\\b`. Every client-side dialect then donated its expressions to the
     crawl. Live instance: portal.example emits
 
         <img data-wp-bind--src="state.selectedImage.currentSrc">
@@ -388,17 +523,21 @@ def extraction_checks(linkcheck):
     SECOND suppression line for the same one bug.
 
     Both directions are asserted, and the positive half is the one that matters:
-    a regex that extracted nothing at all would satisfy every "must not extract"
+    an extractor that found nothing at all would satisfy every "must not extract"
     case below.
     """
     print("linkcheck.py — attribute extraction: directives are not URLs")
     LIVE = ('<img data-wp-bind--src="state.selectedImage.currentSrc" '
             'src="/wp-content/uploads/real.jpg" alt="">')
-    a_of = linkcheck.A_RE.findall
-    i_of = linkcheck.IMG_RE.findall
+
+    def a_of(html):
+        """What extract() finds on http://www.localhost/p, that site's own URLs by their path."""
+        return [re.sub(r"^http://www\.localhost(?=/)", "", u)
+                for u in linkcheck.extract("http://www.localhost/p", html)]
+    i_of = a_of
     check("img: the real src is still extracted", i_of(LIVE) == ["/wp-content/uploads/real.jpg"])
     check("img: WP Interactivity data-wp-bind--src is NOT extracted",
-          "state.selectedImage.currentSrc" not in i_of(LIVE))
+          not any("state.selectedImage.currentSrc" in u for u in i_of(LIVE)))
     check("img: a directive-only tag yields nothing",
           i_of('<img data-wp-bind--src="state.x">') == [])
     check("a: a plain href is still extracted",
@@ -415,7 +554,7 @@ def extraction_checks(linkcheck):
           i_of('<img :src="u" src="/z.png">') == ["/z.png"])
 
     # --- THE ACCEPTED COST, pinned so it stays a decision ---------------------
-    # The lookbehind rejects a preceding `:`, which is what kills `x-bind:href`
+    # Only an attribute named exactly `href` counts, which is what kills `x-bind:href`
     # and the `:href` shorthand above. It also rejects SVG 1.1's
     # `<a xlink:href="…">`, which IS a real link. Naming it here rather than
     # leaving it to be rediscovered as a hole: an exemption nothing pins decays
@@ -432,7 +571,7 @@ def extraction_checks(linkcheck):
     # for plain `href`, which has no preceding colon and IS extracted — asserted
     # below, because a limitation without its escape route reads worse than it is.
     check("a: SVG1.1 xlink:href is NOT extracted — the accepted cost of the "
-          "colon in the lookbehind (fleet exposure measured at zero)",
+          "exact attribute name (fleet exposure measured at zero)",
           a_of('<a xlink:href="https://example.com/svg-link">x</a>') == [])
     check("a: …but SVG2's plain href inside an <svg> IS extracted, which is the "
           "escape route for anything that actually needs crawling",
@@ -441,6 +580,193 @@ def extraction_checks(linkcheck):
     check("use: a fragment xlink:href was never crawlable anyway (the `#` filter), "
           "which is why the measured exposure is zero",
           a_of('<use xlink:href="#icon-badResponse"/>') == [])
+
+
+# {what: (a page at http://www.localhost/p, the links a browser finds on it)}
+MARKUP = {
+    # Links the two regexes this parser replaced never saw, so a dead one PASSED.
+    "a single-quoted href": ("<a href='/x/'>", ["/x/"]),
+    "an unquoted href": ("<a href=/x/>x</a><a href=/y class=z>", ["/x/", "/y"]),
+    "a `>` in an earlier attribute (Tailwind)": ('<a class="[&>svg]:size-4" href="/x/">', ["/x/"]),
+    "a `>` in a title, single quotes": ("<a title='a > b' href='/x/'>", ["/x/"]),
+    "a single-quoted src after a `>` in alt": ("<img alt='x > y' src='/x.png'>", ["/x.png"]),
+    "a space around the equals sign": ('<a href = "/x/">', ["/x/"]),
+    "a space inside the URL": ('<a href="/my file.pdf">', ["/my%20file.pdf"]),
+    "a tab and a newline inside the URL, which a browser drops": ('<a href=" /a\n\tb/ ">', ["/ab/"]),
+    "control characters around it, which a browser strips": ('<a href="\x0b/x/\x1f \n">', ["/x/"]),
+    "a no-break space at its end, which a browser keeps": (
+        '<a href="/x&nbsp;"><a href="/y\xa0">', ["/x%C2%A0", "/y%C2%A0"]),
+    "an IDN host": ('<a href="https://βόλος.example.test/λίμνη/">',
+                    ["https://xn--nxasmm1c.example.test/λίμνη/"]),
+    "…in capitals, with a port": ('<a href="https://ΠΑΡΆΔΕΙΓΜΑ.example.test:8443/">',
+                                  ["https://xn--hxajbheg2az3al.example.test:8443/"]),
+    "a host with an underscore": ('<a href="https://my_shop.example.test/">', ["https://my_shop.example.test/"]),
+    "a scheme in capitals": ('<a href="HTTPS://www.example.test/x">', ["HTTPS://www.example.test/x"]),
+    # What is on the page but is no link, or is another link: graded, each was a false FATAL.
+    "&amp; in a URL": ('<a href="/Q&amp;A.pdf">', ["/Q&A.pdf"]),
+    "&#038; in a URL (WordPress)": ('<a href="/?a=1&#038;b=2&#x26;c=3">', ["/?a=1&b=2&c=3"]),
+    "&amp;amp; is decoded once": ('<a href="/?a&amp;amp;b">', ["/?a&amp;b"]),
+    "a bare & before a name HTML knows": ('<a href="/?a=1&copy=2&reg=3&notit;&lang=el">',
+                                          ["/?a=1&copy=2&reg=3&notit;&lang=el"]),
+    "…and the ones a browser does decode there": ('<a href="/?a&copy&eacute;">', ["/?a©é"]),
+    "a reference with 5,000 digits": (f'<a href="/x&#{"9" * 5000};">', ["/x\ufffd"]),
+    "a link in a comment": ('<!-- <a href="/old/"> --><a href="/x/">', ["/x/"]),
+    "…in one closed by --!>": ('<!-- <a href="/old/"> --!><a href="/x/">', ["/x/"]),
+    "after an empty comment": ('<!--><a href="/x/"><!---><a href="/y/">', ["/x/", "/y/"]),
+    "in a comment that never ends": ('<a href="/x/"><!-- <a href="/old/">', ["/x/"]),
+    "in a conditional comment": ('<!--[if lt IE 9]><a href="/ie/"><![endif]--><![if !IE]><a href="/x/"><![endif]>',
+                                 ["/x/"]),
+    "<base href>": ('<base target="_top"><a href="x"><base href="/sub/"><base href="/no/"><a href="/y">',
+                    ["/sub/x", "/y"]),
+    "…on another host": ('<base href="https://cdn.example.test/r/"><img src="i.png">',
+                         ["https://cdn.example.test/r/i.png"]),
+    "…in a comment, or no http(s) URL": ('<!--<base href="/no/">--><base href="data:,x"><a href="x">', ["/x"]),
+    "the first of two href attributes": ('<a href="/x/" href="/y/">', ["/x/"]),
+    # Text to a browser, never markup.
+    "script and style": ("<script>'<a href=\"/js/\">'</script><style><a href=/css/></style><a href=/x/>", ["/x/"]),
+    "textarea, title, iframe, xmp, noembed, noframes": (
+        "".join(f"<{e}><a href='/{e}/'></{e}>" for e in
+                ("textarea", "title", "iframe", "xmp", "noembed", "noframes")) + "<a href='/x/'>", ["/x/"]),
+    "…but noscript's fallback image is a link, as before": ('<noscript><img src="/x.png"></noscript>', ["/x.png"]),
+    # Never a request.
+    "an expression some template fills in": (
+        '<a href="${u}"><a href="/p/${id}/"><a href="{{ u }}"><a href="{{u}}"><a href="{% url \'x\' %}">'
+        '<a href="<%= u %>"><a href="{%base_url%}/x"><a href="<%base_url%>/x">', []),
+    "…also one whose own quotes end the attribute early": (
+        '<a href="{% url "home" %}"><a href="<%= link "home" %>"><a href="{{ url "home" }}">', []),
+    "…but {%22 and <%22 are an encoded quote": ('<a href="/s?f={%22a%22:1}"><a href="/s?q=<%22a%22>">',
+                                                ["/s?f={%22a%22:1}", "/s?q=<%22a%22>"]),
+    "…but a lone brace before a space is part of the URL": ('<a href="/x{ y}">', ["/x{%20y}"]),
+    "another scheme, a fragment, nothing": (
+        '<a href="mailto:a@b.test"><a href="MAILTO: a@b.test"><a href="tel: +30 210"><a href="javascript: void(0)">'
+        '<img src="data:image/gif;base64,R0"><a href="#top"><a href=""><a href><a href=" "><a>'
+        '<a href="&#109;&#97;&#105;&#108;&#116;&#111;&#58;a@b.test">', []),
+    "a host with no dot, an IPv6 literal": ('<a href="http://intranet/x"><a href="http://[::1]:80/">', []),
+    # A URL no browser can open is a broken link (outcome_checks).
+    "a placeholder in brackets for a host": ('<a href="https://[domain]/page#a"><a href="//[domain]/y">',
+                                             ["https://[domain]/page", "//[domain]/y"]),
+    "a bracket that never closes": ('<a href="http://[::1/x"><a href="/y">', ["http://[::1/x", "/y"]),
+}
+
+# Malformed markup with a link after it that a browser still finds.
+MALFORMED = ("<![foo", "<![CDATA[", "<!doctype html [<!ENTITY x 'y'>", "<!foo", "<!", "<?php echo 1 ?>", "<?", "</ x",
+             "</>", "</", "<>", "< a", "<1>", "<a<b>", "<a\x00>", "<a =>", "<a ==x>", "<a '>'>", "<a / / >", "<br/ x=/>",
+             "<p title=a\"b'c>", "&", "&#", "&#x", "&#99999999999;", "&#xD800;", "&" * 40, "\x00\ufffd\u2028", "<" * 50,
+             "<p " + "a=1 " * 300 + ">", "<svg><style/>", "<script></script >", "<!--->", "<!---->", "]]>")
+
+
+def markup_checks(linkcheck):
+    """The links on a page are the ones a browser finds there.
+
+    Two regexes read `<a … href="…">` and `<img … src="…">` and missed four dead links on one
+    page (single quotes, no quotes, a `>` earlier in the tag, a space): PASS. They also graded
+    what no browser asks for: `&amp;` left undecoded, a link in a comment, a page's <base>
+    ignored. One malformed host, `https://[domain]/page`, crashed the whole crawl.
+    """
+    print("linkcheck.py — a page's links are the ones a browser finds (html.parser)")
+    page = "http://www.localhost/p"
+    for what, (html, want) in MARKUP.items():
+        try:
+            got = [re.sub(r"^http://www\.localhost(?=/)", "", u) for u in linkcheck.extract(page, html)]
+        except Exception as e:  # noqa: BLE001
+            got = [f"raised {e!r}"]
+        check(what + ("" if sorted(got) == sorted(want) else f" (got {str(got)[:200]})"),
+              sorted(got) == sorted(want))
+    lost = []
+    for junk in MALFORMED:
+        try:
+            ok = f"{page}/live/" in linkcheck.extract(page + "/", junk + "><a href='live/'>")
+        except Exception as e:  # noqa: BLE001
+            ok = False
+            junk = f"{junk[:40]!r} raised {type(e).__name__}"
+        if not ok:
+            lost.append(junk[:60])
+    check(f"malformed markup: nothing raises, and the link after it is still found "
+          f"({len(MALFORMED)} shapes)" + (f" (lost: {lost})" if lost else ""), not lost)
+
+    # Time: a 5 MB page, then 1 MB of each shape some HTMLParser is quadratic on. In a child
+    # process, so that a quadratic one is a failed check and not a self-test that hangs.
+    child = textwrap.dedent("""\
+        import importlib.util, sys, time
+        spec = importlib.util.spec_from_file_location("lc", sys.argv[1])
+        lc = importlib.util.module_from_spec(spec); spec.loader.exec_module(lc)
+        row = ('<div class="card [&>svg]:size-4"><a class="b" href="/p/{0}/?a=1&amp;b=2">T &amp; {0}</a>'
+               '<img loading="lazy" src="/i/{0}.jpg" alt="x &gt; y"><p>Lorem ipsum dolor {0}</p></div>\\n')
+        print(2 * (5_000_000 // len(row)), flush=True)
+        pages = [(5, "".join(row.format(i) for i in range(5_000_000 // len(row))))]
+        for s in ("<!--", "<a ", "<a/", "<a =", "</", "</a ", "<?", "<![", "<!", "&#", "&", "<", "<a href='",
+                  '<a b="c" ', "<script>", "<textarea></", "<!--><a", "<a\\t", "[", "<p '"):
+            pages += [(1, s * (1_000_000 // len(s))), (1, s * (1_000_000 // len(s)) + ">")]
+        for mb, html in pages:
+            t = time.time(); n = len(lc.extract("http://www.localhost/p", html))
+            print(mb, len(html), n, round(time.time() - t, 2), repr(html[:12]), flush=True)
+        """)
+    try:
+        r = subprocess.run([sys.executable, "-c", child, os.path.join(HERE, "linkcheck.py")],
+                           capture_output=True, text=True, timeout=120)
+        timings = [ln.split(" ", 4) for ln in r.stdout.splitlines()]
+    except subprocess.TimeoutExpired as e:
+        timings = [ln.split(" ", 4) for ln in (e.stdout or b"").decode().splitlines()]
+    want = timings[0][0] if timings else "none"
+    big, shapes = (timings[1:2] or [["", "0", "0", "999", ""]])[0], timings[2:]
+    check(f"a 5 MB page: every link found, in seconds ({big[2]} links, {big[3]} s)",
+          big[2] == want and float(big[3]) < 20)
+    slow = [f"{x[4]} {x[3]} s" for x in shapes if float(x[3]) > 10]
+    check(f"1 MB of any one malformed shape: under 10 s ({len(shapes)} of 40 shapes timed"
+          + (f"; slow: {', '.join(slow)}" if slow else "") + ")", len(shapes) == 40 and not slow)
+
+
+def bad_url_checks(linkcheck):
+    """A URL no client can open is a broken link on that page, and the crawl goes on.
+
+    `https://[domain]/page`, a placeholder somebody forgot, raises ValueError out of urlsplit()
+    from Python 3.11.4 on: every week the crawl of that site CRASHED before its first verdict.
+    """
+    print("linkcheck.py — a malformed URL is one broken link, not a crash")
+    hub, bad, live = "http://www.localhost/hub", "https://[domain]/page", "http://www.localhost/live"
+    asked = []
+
+    def link_of(url):
+        asked.append(url)
+        return 200, False
+    try:
+        out, _, _, rc = _run_main(linkcheck, [hub], lambda u: (200, False, _html([bad, live])), link_of)
+    except Exception as e:  # noqa: BLE001
+        out, rc = f"raised {e!r}", None
+    check("a link with a placeholder for a host is a FATAL row naming its page, and the run goes on",
+          rc == 1 and f"FATAL (broken) (1)\n  [bad-url] {bad}\n      on: {hub}\n" in out)
+    check("…without a request for it, while the page's other link is checked", asked == [live])
+    try:
+        out, _, _, rc = _run_main(linkcheck, [bad, hub], lambda u: (200, False, _html([live])), link_of)
+    except Exception as e:  # noqa: BLE001
+        out, rc = f"raised {e!r}", None
+    check("a malformed page URL in the sitemap: the same row, `on: sitemap`",
+          rc == 1 and f"  [bad-url] {bad}\n      on: sitemap\n" in out)
+    allow = os.path.join(tempfile.mkdtemp(prefix="lc-selftest-tmp."), "allow.txt")
+    atexit.register(shutil.rmtree, os.path.dirname(allow), True)
+
+    def allowed(lines, links, base=""):
+        """main()'s exit code on a page of dead links with `lines` in the allow-file."""
+        with open(allow, "w", encoding="utf-8") as f:
+            f.write("".join(ln + "\n" for ln in lines))
+        os.environ["LINKCHECK_ALLOW"] = allow
+        try:
+            return _run_main(linkcheck, [hub], lambda u: (200, False, base + _html(links)),
+                             lambda u: (404, False))[3]
+        except Exception as e:  # noqa: BLE001
+            return repr(e)
+        finally:
+            del os.environ["LINKCHECK_ALLOW"]
+    check("the allow-list covers one, as any other URL", allowed([bad], [bad]) == 0)
+
+    # The allow-lists out there hold URLs as the old crawler printed them: undecoded, cut at
+    # the `#` of `&#038;`, a <base> ignored. Those lines keep working.
+    link = "http://www.localhost/?a=1&amp;b=2"
+    check("an allow-list line that says &amp; still covers its link, and so does the decoded URL",
+          (allowed([link], [link]), allowed([link.replace("&amp;", "&")], [link])) == (0, 0))
+    check("…one cut at the # of &#038;", allowed(["http://www.localhost/?a=1&"], ["http://www.localhost/?a=1&#038;b=2"]) == 0)
+    check("…and one from before <base> counted", allowed(["http://www.localhost/x"], ["x"], '<base href="/sub/">') == 0)
+    check("control: another line covers none of them", allowed(["http://www.localhost/?a=1"], [link]) == 1)
 
 
 def page_outcome_checks(linkcheck):
@@ -576,6 +902,511 @@ def retry_checks(linkcheck):
     check("…and one the retry reaches is ok (the retry also saves a false FATAL)", code == 200 and v == "ok")
 
 
+def loop_checks(linkcheck):
+    """A redirect loop ends where it closes, and is no `conn-fail` (v1.34.0).
+
+    It was walked to MAX_HOPS and taken for "no response", so all five attempts did it again:
+    50 requests, and 543 s for one link whose host asks for a cookie and redirects back
+    (a caller's library catalogue, 2026-12-24), out of a 30-minute job."""
+    print("linkcheck.py — a redirect loop is asked once round per attempt, and named (v1.34.0)")
+    ext, own = f"http://127.0.0.1:{EXT_PORT}", f"http://localhost:{INT_PORT}"
+
+    def go(url):
+        REC.clear()
+        slept, was = [], linkcheck.time
+        linkcheck.time = types.SimpleNamespace(sleep=slept.append)
+        try:
+            code, blocked = linkcheck.status(url)
+        finally:
+            linkcheck.time = was
+        return code, linkcheck.verdict(url, code, blocked), [r["method"] for r in REC]
+    check("an external page that redirects to itself: redirect-loop, WARN, 3 requests (it was 50)",
+          go(f"{ext}/ext-loop") == ("redirect-loop", "warn", ["HEAD", "GET", "GET"]))
+    check("…two that redirect to each other: 2 a round", go(f"{ext}/ring-a")
+          == ("redirect-loop", "warn", ["HEAD"] * 2 + ["GET"] * 4))
+    check("…on our own host it is FATAL, as before", go(f"{own}/loop")[:2] == ("redirect-loop", "fatal"))
+    REC.clear()
+    endless = linkcheck._follow(f"{ext}/hops?1", [])[0]
+    check("redirects that lead on and on stop after MAX_HOPS",
+          endless == "redirect-loop" and len(REC) == linkcheck.MAX_HOPS)
+    check("in circles for a HEAD alone: the GET answers", go(f"{ext}/head-loop") == (200, "ok", ["HEAD", "GET"]))
+    check("…for the first client profile alone: the last GET answers",
+          go(f"{ext}/circles") == (200, "ok", ["HEAD", "GET", "GET"]))
+    check("a page of ours that sends a new visitor round once is read on its re-check",
+          linkcheck.fetch_html(f"{own}/greets?page") == (200, False, "<html>GREETED</html>"))
+    page = "http://www.localhost/hub/"
+    out, err, files, rc = _run_main(
+        linkcheck, [page], lambda u: (200, False, _html([f"{ext}/ring-a", f"{page}loop"])),
+        lambda u: ("redirect-loop", False))
+    check("the report says redirect-loop: the row, the count, the run log and the artifact",
+          rc == 1 and f"[redirect-loop] {page}loop\n" in out and "after retries (1 redirect-loop);" in out
+          and f"[redirect-loop] {ext}/ring-a\n" in err and files["linkcheck-warn.txt"]
+          == f"[redirect-loop] {ext}/ring-a\n")
+
+
+# What a log line must hold to be a workflow command: `::` first on it (leading space
+# aside), or the older `##[` anywhere in it.
+COMMAND = re.compile(r"^\s*::|##\[", re.M)
+
+
+# One site, however its host is written. {LINKCHECK_HOST: (its hosts, those that only
+# sitemap-urls.py takes for its own, hosts of somebody else)}
+HOSTS = {
+    "example.test": (("example.test", "www.example.test", "a.b.example.test", "EXAMPLE.Test",
+                      "example.test.", "example.test:8443", "user:pw@example.test"), (),
+                     ("notexample.test", "example.test.evil.test", "example.test@evil.test", "[::1]",
+                      "[example.test]", "[::ffff:203.0.113.9%25.example.test]", "evil.test%2f.example.test", "")),
+    "Βόλος.example.test": (("xn--nxasmm1c.example.test", "www.βόλος.example.test"), (),
+                           ("xn--nxasmq6b.example.test",)),        # that one is βόλοσ
+    " WWW.Example.TEST. ": (("example.test", "www.example.test", "a.www.example.test"),
+                            ("help.example.test", "a.b.example.test"),
+                            ("evil.test", "wwwexample.test", "example.test.evil.test")),
+    "www.test": (("www.test", "a.www.test"), (), ("test", "evil.test", "a.evil.test")),
+    "": ((), (), ("example.test", "", "localhost")),
+}
+
+
+def host_checks():
+    """What is our own host: the one the caller names, its subdomains, and for `www.x` also x.
+
+    linkcheck.py compared the text as it came, so a `host:` written `Example.test` crawled the
+    whole site without the token, and graded a 500 on a page of its own as a flaky external.
+    Under `www.example.test` the bare domain is the same site, and help.example.test another
+    one: no token, and its 500 is a WARN. sitemap-urls.py goes on taking every subdomain of the
+    bare domain, as it always has. A link urlsplit() refuses is nobody's host.
+    """
+    print("both scripts — our own host: case, a trailing dot, a leading www.")
+    lc, sm = _load("linkcheck_h", "linkcheck.py"), _load("sitemap_h", "sitemap-urls.py")
+    check("the three functions that read a host are the same text in both", all(
+        inspect.getsource(getattr(lc, f)) == inspect.getsource(getattr(sm, f))
+        for f in ("idna_host", "norm_host", "host_of")))
+    was = os.environ["LINKCHECK_HOST"]
+    try:
+        for host, (own, listed, other) in HOSTS.items():
+            os.environ["LINKCHECK_HOST"] = host
+            lc, sm = _load("linkcheck_h", "linkcheck.py"), _load("sitemap_h", "sitemap-urls.py")
+            sm._seed_allowed(sm.INTERNAL)
+
+            def says(fn, h):
+                try:
+                    return fn(f"https://{h}/x")
+                except ValueError as e:
+                    return repr(e)
+            for hosts, want in ((own, (True, True)), (listed, (False, True)), (other, (False, False))):
+                for h in hosts:
+                    got = says(lc.is_internal, h), says(sm.is_allowed, h)
+                    check(f"host {host!r}: https://{h}/x is ours to linkcheck.py: {want[0]}, to "
+                          f"sitemap-urls.py: {want[1]}" + ("" if got == want else f" (got {got})"), got == want)
+            if listed:
+                check("…so a 500 on the bare domain is FATAL, and it gets the token",
+                      lc.verdict("https://example.test/x", 500, False) == "fatal"
+                      and bool(lc._token_args("https://example.test/x")))
+                check("…while one on another subdomain is that site's own: WARN, and no token",
+                      lc.verdict("https://help.example.test/x", 500, False) == "warn"
+                      and not lc._token_args("https://help.example.test/x"))
+    finally:
+        os.environ["LINKCHECK_HOST"] = was
+
+
+def zone_checks(linkcheck, sitemap):
+    """A host that curl reads otherwise than Python does is nobody's host.
+
+    `https://[::ffff:203.0.113.9%25.example.test]/` is a name under .example.test to Python,
+    and it got the token. curl drops the zone and connects to 203.0.113.9. A redirect, a page
+    <loc> and a child sitemap can each hold one. Read off curl's argv, so that a machine with
+    no IPv6 checks it too; where there is one, the external server says what arrived.
+    """
+    print("both scripts — an IPv6 zone that spells our own host is not our own host")
+    ours, fetch = f"http://localhost:{INT_PORT}", _sitemap_fetch(sitemap)
+    for what, go in (("linkcheck.py, a redirect of ours to one", lambda: linkcheck.status(ours + "/to-zone")),
+                     ("linkcheck.py, a page <loc>", lambda: linkcheck.fetch_html(ZONE() + "/int-landing")),
+                     ("sitemap-urls.py, a redirect of ours to one", lambda: fetch(ours + "/to-zone.xml")),
+                     ("sitemap-urls.py, a child sitemap", lambda: fetch(ZONE() + "/int-landing.xml"))):
+        REC.clear()
+        before = len(_shim_lines())
+        go()
+        asked = [ln for ln in _shim_lines()[before:] if f"[{ZONE()}/" in ln]
+        check(f"{what}: asked for, and never with the token ({sum(r['server'] == 'EXT' for r in REC)} "
+              "requests arrived)", bool(asked) and not any(" HDRFILE " in ln for ln in asked)
+              and TOKEN not in _tokens("EXT"))
+
+
+def scheme_checks(linkcheck, sitemap, ay=None):
+    """Over plain http the token goes only where the caller's own URL already is http.
+
+    The host gate alone sent it to any http:// hop on our host: a page that redirects from
+    https down to http, or a <loc> an old plugin still writes with http://, put the secret
+    on the wire in clear for a site whose configured sitemap is https.
+    """
+    print("both scripts — the token never goes over http: unless the configured URL is http:")
+    if ay is None:
+        ay = open(os.path.join(HERE, "..", "action.yml"), encoding="utf-8").read()
+    base = f"http://localhost:{INT_PORT}"
+
+    def sent(go):
+        REC.clear()
+        go()
+        return _tokens("INT")
+    for flag, want in ((False, {None}), (True, {TOKEN})):
+        for m in (linkcheck, sitemap):
+            m.TOKEN_OVER_HTTP = flag
+        name = "http" if flag else "https"
+        check(f"linkcheck.py, configured URL {name}: an http page of ours is fetched "
+              f"{'with' if flag else 'without'} it", sent(lambda: linkcheck.status(base + "/page-a")) == want)
+        check(f"sitemap-urls.py, configured URL {name}: an http child sitemap of ours "
+              f"{'with' if flag else 'without'} it", sent(lambda: sitemap.fetch(base + "/sitemap.xml")) == want)
+        check(f"…configured URL {name}: an https hop of ours always gets it, another host never",
+              bool(linkcheck._token_args("https://localhost/")) and bool(linkcheck._token_args("HTTPS://localhost/"))
+              and not linkcheck._token_args("https://127.0.0.1/"))
+
+    # A page the edge answers 403 only because it came without the token.
+    linkcheck.TOKEN_OVER_HTTP = False
+    url = base + "/sm/token-only"
+    code, blocked, _ = _page(linkcheck, url)
+    check("a page that answers 403 without the token is alive but blocking: ok, never FATAL",
+          (code, blocked) == (403, False) and linkcheck.verdict(url, code, blocked) == "ok")
+    linkcheck.TOKEN_OVER_HTTP = True
+
+    # End to end, through the step's own env: block.
+    for scheme, want in (("https", {None}), ("http", {TOKEN})):
+        ctx = _crawl_ctx(inputs_sitemap_url=f"{scheme}://localhost/sitemap.xml", inputs_verify_token=TOKEN)
+        REC.clear()
+        r = _run_step(ay, CRAWL, ctx, files={"pages.txt": base + "/page-a\n"})
+        check(f"the crawl step, sitemap-url {scheme}://…: http pages are fetched "
+              f"{'with' if want == {TOKEN} else 'without'} the token, and the run is clean",
+              r.rc == 0 and _tokens("INT") == want)
+    for seeds, want in ((["https://localhost/s.xml"], False), ([" HTTP://localhost/s.xml"], True)):
+        sitemap._seed(seeds)
+        check(f"sitemap-urls.py takes it from its seed: {seeds[0]!r} → {want}",
+              sitemap.TOKEN_OVER_HTTP is want)
+
+
+SITEMAP = "Expand sitemap → page list"
+
+
+def pageset_checks(ay=None):
+    """A sitemap that could not be read leaves the page set unknown: never a clean verdict.
+
+    One 502 on one child sitemap dropped every page in it with a WARN in the log. The rest of
+    the site was crawled, found clean, and the broken-links issue was closed. A child that
+    answers 404 or 410 is another thing, a sitemap that is not there, and the run carries on.
+
+    The real sitemap and crawl steps are run one after the other, the second on what the first
+    published; the crawler is a stub that finds nothing broken, or something.
+    """
+    print("\n# a sitemap that could not be read: one retry, then no `clean` verdict")
+    if ay is None:
+        ay = open(os.path.join(HERE, "..", "action.yml"), encoding="utf-8").read()
+    quick = open(os.path.join(HERE, "sitemap-urls.py"), encoding="utf-8").read()
+    quick = re.sub(r"^RETRY_PAUSE = .*$", "RETRY_PAUSE = 0", quick, flags=re.M)
+
+    def expand(child, files=()):
+        REC.clear()
+        r = _run_step(ay, SITEMAP, {
+            "inputs.verify-token": "", "inputs.host": "localhost",
+            "inputs.sitemap-url": f"http://localhost:{INT_PORT}/lost/index-{child}"},
+            files=files, scripts={"sitemap-urls.py": quick})
+        return r, sum(q["path"] == f"/lost/{child}" for q in REC)
+
+    def crawl(sm, finds=0, decision=""):
+        """The crawl step after `sm`, its crawler finding `finds` broken links."""
+        said = "\\n=== link check: 1 checked | {0} fatal ===\\n\\nlink check: {1}".format(
+            finds, "FAIL" if finds else "PASS")
+        published = dict(ln.split("=", 1) for ln in sm.outputs.splitlines())
+        ctx = dict(_crawl_ctx(steps_floor_outputs_decision=decision),
+                   **{f"steps.sitemap.outputs.{k}": v for k, v in {"pageset": "", **published}.items()})
+        r = _run_step(ay, CRAWL, ctx, files=sm.files, scripts={
+            "linkcheck.py": f"import sys\nprint('{said}')\nsys.exit({1 if finds else 0})\n"})
+        return r, r.files.get("linkcheck-verdict.txt", "").strip()
+
+    # Carries on: there is no such sitemap.
+    for child in ("404", "410"):
+        sm, asked = expand(child)
+        r, verdict = crawl(sm)
+        check(f"a child that answers {child}: asked once, its sibling's page listed, verdict clean",
+              (sm.rc, asked, sm.files.get("pages.txt")) == (0, 1, f"http://localhost:{INT_PORT}/page-a\n")
+              and (r.rc, verdict) == (0, "clean") and "PAGE SET" not in r.summary)
+    # A blip: the retry reads it, and nothing is lost.
+    for child in ("once-502", "once-503", "once-429", "once-drop"):
+        sm, asked = expand(child)
+        r, verdict = crawl(sm)
+        check(f"a child that answers {child[5:]} once and then its pages: two requests, both sitemaps' "
+              "pages, verdict clean", asked == 2 and "/page-late\n" in sm.files.get("pages.txt", "")
+              and (r.rc, verdict) == (0, "clean"))
+    # Could not look: the page set is unknown.
+    for child, times in (("500", 2), ("503", 2), ("429", 2), ("drop", 2), ("403", 1), ("200-soft-404", 1),
+                         ("doctype", 1), ("truncated", 1)):
+        sm, asked = expand(child)
+        r, verdict = crawl(sm)
+        check(f"a child that answers {child}: {'retried once' if times == 2 else 'not retried'}, and a crawl "
+              "that finds nothing broken is a fault (exit 2), never clean",
+              asked == times and sm.rc == 0 and (r.rc, verdict) == (2, "fault")
+              and "verdict=clean" not in r.outputs and "rc=2\n" in r.outputs)
+        check("…and the report says so and names the sitemap, under the verdict it voids",
+              re.search(r"\nlink check: PASS\n\n=== PAGE SET INCOMPLETE.*/lost/" + re.escape(child) + r"\b",
+                        r.summary, re.S) is not None)
+    r, verdict = crawl(sm, finds=3)
+    check("a link found broken is broken all the same: verdict broken, exit 1, the notice under it",
+          (r.rc, verdict) == (1, "broken") and "PAGE SET INCOMPLETE" in r.files["linkcheck-report.txt"])
+    r, verdict = crawl(sm, decision="collapsed")
+    check("…and with a collapsed crawl on top: fault, both notices",
+          (r.rc, verdict) == (2, "fault") and "CRAWL SIZE COLLAPSED" in r.summary
+          and "PAGE SET INCOMPLETE" in r.summary)
+
+    # The notice is bounded and inert, whatever the sitemap's author wrote.
+    many = ["::error::INJECTED-9"] + [
+        f"http://localhost:{INT_PORT}/lost/500?{i:02d}`{'x' * 3000}##[error]\n::error::y" for i in range(29)]
+    tmp = tempfile.mkdtemp(prefix="lc-selftest-tmp.")
+    atexit.register(shutil.rmtree, tmp, True)
+    seed = os.path.join(tmp, "seed.py")
+    with open(seed, "w", encoding="utf-8") as f:      # the script itself, on an index of those
+        f.write(quick.replace('if __name__ == "__main__":\n', f"""_get = fetch
+
+
+def fetch(url):
+    return {_locs('sitemapindex', 'sitemap', [*many, f'http://localhost:{INT_PORT}/sitemap.xml'])!r} if url == 'seed' else _get(url)
+
+
+if __name__ == "__main__":
+"""))
+    sm = _run_step(ay, SITEMAP, {"inputs.verify-token": "", "inputs.host": "localhost", "inputs.sitemap-url": "seed"},
+                   scripts={"sitemap-urls.py": open(seed, encoding="utf-8").read()})
+    r, verdict = crawl(sm)
+    notice = r.summary.partition("=== PAGE SET INCOMPLETE")[2]
+    check(f"30 of them with 3,000-character names: the notice is under 5,000 bytes ({len(notice.encode())}), "
+          "counts all 30, and holds no backtick", verdict == "fault" and 0 < len(notice.encode()) < 5000
+          and "30 " in notice and "`" not in notice.replace("```", ""))
+    check("…and no line of it is a workflow command, not even for <loc>::error::x</loc>",
+          "INJECTED-9" in notice and not COMMAND.search(sm.out + r.out))
+
+    # The fixture the live job can use, with the real crawler: one clean page, and in the
+    # second index a child that is no sitemap.
+    srv, site = _fixture_site()
+    try:
+        for name, want in (("clean", (0, "clean")), ("unread", (2, "fault"))):
+            url = f"{site}/sitemap_index_{name}.xml"
+            sm = _run_step(ay, SITEMAP, {"inputs.verify-token": "", "inputs.host": "127.0.0.1",
+                                         "inputs.sitemap-url": url})
+            pageset = dict(ln.split("=", 1) for ln in sm.outputs.splitlines()).get("pageset", "")
+            r = _run_step(ay, CRAWL, _crawl_ctx(inputs_host="127.0.0.1", inputs_sitemap_url=url,
+                                                steps_sitemap_outputs_pageset=pageset), files=sm.files)
+            check(f"fixture sitemap_index_{name}.xml: clean.html is crawled, nothing is broken, and the "
+                  f"verdict is {want[1]}", sm.files.get("pages.txt") == f"{site}/clean.html\n"
+                  and "| 0 fatal" in r.summary and "\nlink check: PASS\n" in r.summary
+                  and (r.rc, r.files.get("linkcheck-verdict.txt", "").strip()) == want
+                  and (f"{site}/ok.html: HTTP 200 text/html" in r.summary) == (name == "unread"))
+    finally:
+        srv.shutdown()
+
+    # A leftover from an earlier linkcheck step in the same job says nothing about this one.
+    sm, _ = expand("404", files={"linkcheck-unread.txt": "http://localhost/old.xml: HTTP 500\n"})
+    check("an earlier run's list of unread sitemaps is cleared first", crawl(sm)[1] == "clean")
+
+    record, save = (ay.split(f"- name: {n}")[1].split("- name:")[0] for n in (
+        "Record this crawl's size in the baseline", "Save the crawl-size baseline"))
+    check("an incomplete page set is never recorded as this site's size",
+          all("steps.sitemap.outputs.pageset != 'incomplete'" in s for s in (record, save)))
+    check("…nor is the output compared to a number (an unset one would equal 0)",
+          not re.search(r"pageset [!=]= '\d", ay))
+
+
+def curl_checks(linkcheck, sitemap):
+    """A URL is data to curl: one request, http or https, and an end to it.
+
+    curl expands `[1-300]` and `{a,b}` in a URL, reads an argument that starts with `-` as an
+    option, and speaks gopher and file; `-L` limits redirects to http(s), and following them
+    by hand (v1.12.1) lost that limit. subprocess.run() had no timeout of its own.
+    """
+    global CURL_CONFIG
+    print("both scripts — a URL is data to curl: no globbing, no option, http(s) only, a time limit")
+    base = f"http://localhost:{INT_PORT}"
+    sitemap_code = _sitemap_fetch(sitemap)
+    for path in ("/f[1].pdf", "/list?filter[color]=red", "/item[1-300]", "/{a,b}"):
+        REC.clear()
+        code, _ = linkcheck.status(base + path)
+        check(f"linkcheck.py: {path} is one request for that very URL, and its answer counts",
+              code == 200 and [(r["method"], r["target"]) for r in REC] == [("HEAD", path)])
+    REC.clear()
+    sitemap_code(base + "/item[1-300]")
+    check("sitemap-urls.py: /item[1-300] is one request, not 300",
+          [r["target"] for r in REC] == ["/item[1-300]"])
+
+    # A redirect (or a <loc>) that is not http(s): nothing is opened, nothing is sent.
+    for label, go in (("linkcheck.py", linkcheck.status), ("sitemap-urls.py", sitemap_code)):
+        RAW.clear()
+        code = go(f"{base}/to-gopher")
+        time.sleep(0.1)
+        check(f"{label}: a redirect to gopher:// sends that port nothing and is no response",
+              RAW == [] and (code[0] if isinstance(code, tuple) else code) == 0)
+    with tempfile.NamedTemporaryFile() as tf:
+        linkcheck._hop("file://" + os.path.abspath(__file__), [], body_path=tf.name)
+        check("linkcheck.py: file:// is not opened", os.path.getsize(tf.name) == 0)
+
+    # An argument that starts with `-` is a URL that does not resolve, not an option.
+    fd, CURL_CONFIG = tempfile.mkstemp(prefix="lc-selftest-curlrc.")
+    os.close(fd)
+    atexit.register(os.unlink, CURL_CONFIG)
+    with open(CURL_CONFIG, "w") as f:
+        f.write(f'url = "{base}/asked-for-by-an-option"\n')
+    for label, go in (("linkcheck.py", linkcheck.status), ("sitemap-urls.py", sitemap_code)):
+        REC.clear()
+        go(f"-K{CURL_CONFIG}")
+        check(f"{label}: a URL that starts with - is never an option to curl", REC == [])
+
+    # curl's own --max-time is not the only limit: a curl that never returns is no response.
+    stub = tempfile.mkdtemp(prefix="lc-selftest-hang.")
+    with open(os.path.join(stub, "curl"), "w") as f:
+        f.write("#!/bin/sh\nexec sleep 6\n")
+    os.chmod(os.path.join(stub, "curl"), 0o755)
+    path, os.environ["PATH"] = os.environ["PATH"], stub + os.pathsep + os.environ["PATH"]
+    limits = [(m, m.CURL_LIMIT) for m in (linkcheck, sitemap) if hasattr(m, "CURL_LIMIT")]
+    try:
+        for m, _ in limits:
+            m.CURL_LIMIT = 0.5
+        for label, go in (("linkcheck.py", lambda u: linkcheck._hop(u, [])[0]),
+                          ("sitemap-urls.py", sitemap_code)):
+            t0 = time.time()
+            code = go(base + "/page-a")
+            check(f"{label}: a curl that hangs is killed and counts as no response",
+                  code == 0 and time.time() - t0 < 4)
+    finally:
+        os.environ["PATH"] = path
+        for m, was in limits:
+            m.CURL_LIMIT = was
+        shutil.rmtree(stub, True)
+    check("…and each limit is above curl's own --max-time (25 s and 30 s)",
+          [was > n for (_, was), n in zip(limits, (25, 30))] == [True, True])
+
+
+def _sitemap_fetch(sitemap):
+    """sitemap.fetch() as a status: 200, or the code its failure names (0: no response)."""
+    def go(url):
+        try:
+            sitemap.fetch(url)
+            return 200
+        except Exception as e:  # noqa: BLE001
+            return getattr(e, "code", 0)
+    return go
+
+
+def loc_checks(linkcheck):
+    """No text out of a sitemap or a page starts a line of the run log as a command.
+
+    The runner obeys a log line that opens with `::error`, `::stop-commands::` or
+    `::add-mask::`. A <loc> can hold a newline, and it was printed as it came: the WARN for a
+    child that is not there became two lines, the second the sitemap author's own.
+    """
+    print("both scripts — a <loc> or an href is one line of the log, and never a workflow command")
+    base = f"http://localhost:{INT_PORT}"
+
+    def run(script, *argv, stdin=None):
+        tmp = tempfile.mkdtemp(prefix="lc-selftest-tmp.")
+        r = subprocess.run([sys.executable, os.path.join(HERE, script), *argv], input=stdin,
+                           capture_output=True, text=True, cwd=tmp, env=dict(os.environ, TMPDIR=tmp))
+        shutil.rmtree(tmp, True)
+        return r
+    REC.clear()
+    r = run("sitemap-urls.py", f"{base}/locs-index.xml")
+    check("sitemap-urls.py: six bad children, each WARNed on one line that names it",
+          len(r.stderr.splitlines()) == 6 == r.stderr.count("WARN: ")
+          and all(f"INJECTED-{i}" in r.stderr for i in (1, 2, 3, 9)))
+    check("…no line of it is a workflow command", not COMMAND.search(r.stderr))
+    check("…none was an option to curl, and the good child after them is still read",
+          r.stdout.split() == [f"{base}/page-a"]
+          and not any(q["path"] == "/asked-for-by-an-option" for q in REC))
+
+    r = run("sitemap-urls.py", f"{base}/locs.xml")
+    pages = r.stdout.splitlines()
+    check("a page <loc> is one line of the list, its whitespace and control characters encoded",
+          sorted(pages) == sorted([f"{base}/page-a", f"{base}/page-b", f"{base}/f[1-3].pdf",
+                                   f"{base}/a%20b%0A::error::INJECTED-4"]))
+    REC.clear()
+    crawl = run("linkcheck.py", "-", stdin="\n".join([*pages, f"{base}/sm/404?##[error]INJECTED-5",
+                                                     f"{base}/sm/404?::error::INJECTED-6",
+                                                     "::error::INJECTED-10"]) + "\n")
+    check("linkcheck.py: a page <loc> with a space or a [1-3] in it is fetched as that one URL",
+          {"/a%20b%0A::error::INJECTED-4", "/f[1-3].pdf"} <= {q["target"] for q in REC}
+          and not any(q["target"] in ("/f1.pdf", "/f2.pdf") for q in REC))
+    check("…the report names the two dead ones, the log the one that is no URL, and no line of "
+          "either is a workflow command", crawl.returncode == 1 and "INJECTED-10" in crawl.stderr
+          and all(f"INJECTED-{i}" in crawl.stdout for i in (5, 6))
+          and not COMMAND.search(crawl.stdout + crawl.stderr))
+    out, err, _, _ = _run_main(
+        linkcheck, ["http://www.localhost/hub"],
+        lambda u: (200, False, _html(["http://www.localhost/x\n::error::INJECTED-7",
+                                      "https://ext.example.net/x\n::error::INJECTED-8"])),
+        lambda u: (500, False))
+    check("…nor of an href, in the report or in the run log's list",
+          "INJECTED-7" in out and "INJECTED-8" in err and not COMMAND.search(out + err))
+
+
+def dead_host_checks(linkcheck):
+    """One dead external host costs a bounded time, however many links point at it.
+
+    v1.33.0's fifth attempt made a link to a host that drops packets cost 127 s, so some 140
+    of them, one dead partner site in a footer archive, ran a caller's 30-minute job out: no
+    verdict at all, every week. After three links in a row without any answer the host is not
+    asked again in that run, and a connection gets 10 s, not 25. Counted on a real server:
+    /conn/drop closes the connection without a reply.
+    """
+    print("linkcheck.py — a dead external host is asked about three links, not about all of them")
+    ext, own = f"http://127.0.0.1:{EXT_PORT}", f"http://localhost:{INT_PORT}"
+    forget = getattr(linkcheck, "_SILENT", {}).clear
+
+    def ask(*urls):
+        """(each url's code, the requests it took, the run log's lines)"""
+        REC.clear()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            codes = [linkcheck.status(u)[0] for u in urls]
+        return codes, len(REC), err.getvalue().splitlines()
+    drop = [f"{ext}/conn/drop?{i}" for i in range(60)]
+    slept, was = [], linkcheck.time
+    linkcheck.time = types.SimpleNamespace(sleep=slept.append)
+    forget()
+    codes, asked, said = ask(*drop[:20])
+    linkcheck.time = was
+    check(f"20 links on a host that never answers: 15 requests, five for each of the first three ({asked}), "
+          f"and three pauses ({len(slept)})", codes == [0] * 20 and asked == 15 and len(slept) == 3)
+    check("…every one is still a conn-fail WARN, and the run log says once that the rest were not asked",
+          {linkcheck.verdict(u, 0, False) for u in drop} == {"warn"}
+          and len(said) == 1 and ext in said[0])
+    code, asked, _ = ask(f"{own}/to-external")
+    check("a link of ours that redirects to that host is still looked up: it would be a false FATAL",
+          code == [200] and asked == 2)
+    forget()
+    REC.clear()
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err), concurrent.futures.ThreadPoolExecutor(10) as ex:
+        codes = [c for c, _ in ex.map(linkcheck.status, drop)]
+    # 12 links at most are under way or done when the third one ends, five requests each.
+    check(f"60 of them on the crawl's 10 threads: at most 60 requests, not 300 ({len(REC)}), and one line",
+          codes == [0] * 60 and len(REC) <= 60 and len(err.getvalue().splitlines()) == 1)
+    forget()
+    codes, asked, _ = ask(*drop[:2], f"{ext}/ext-landing", *drop[2:4], f"{ext}/conn/404")
+    check("an answer starts the count over: after two silent links, a live one and two more, the 404 "
+          "is still asked for, and still FATAL", codes == [0, 0, 200, 0, 0, 404]
+          and linkcheck.verdict(f"{ext}/conn/404", codes[-1], False) == "fatal")
+    forget()
+    codes, asked, said = ask(*[f"{own}/conn/drop?{i}" for i in range(5)])
+    check("our own host is asked about every link: its rows are FATAL and must be true (25 requests)",
+          codes == [0] * 5 and asked == 25 and not said)
+    forget()
+    codes, _, said = ask(*[f"{ext}/to-closed?{i}" for i in range(4)], f"{ext}/conn/404")
+    check("a live host that redirects to a dead one is not itself dead: the log names the dead one, and "
+          "the live one's next link is asked for, FATAL at 404", codes == [0, 0, 0, 0, 404]
+          and len(said) == 1 and " http://127.0.0.1:1: " in said[0])
+    blamed = [linkcheck._follow(ext + p, [])[2:] for p in ("/conn/drop", "/to-closed", "/ext-loop", "/conn/404")]
+    check("who gave no answer: the host itself, the one it redirects to, and nobody in a redirect loop or a 404",
+          blamed == [(f"{ext}/conn/drop",), ("http://127.0.0.1:1/",), ("",), ("",)])
+    forget()
+    before = len(_shim_lines())
+    ask(f"{ext}/ext-landing", f"{own}/page-a")
+    flags = {u: "[--connect-timeout] [10]" in ln for ln in _shim_lines()[before:] for u in (ext, own) if f"[{u}/" in ln}
+    check("10 s to connect for an external host, curl's own limit for ours", flags == {ext: True, own: False})
+    forget()
+
+
 def noise_checks(linkcheck):
     """The report lists the FATAL rows and only COUNTS the external WARN and REVIEW ones (v1.33.0).
 
@@ -647,6 +1478,7 @@ def noise_checks(linkcheck):
 
 
 SM_NS = 'xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"'
+SM_LOC = ".//{http://www.sitemaps.org/schemas/sitemap/0.9}loc"
 
 
 def _refusal(sitemap, data):
@@ -695,7 +1527,7 @@ def hostile_sitemap_checks(sitemap):
         '<?xml-stylesheet type="text/xsl" href="//example.com/main-sitemap.xsl"?>'
         f'<urlset {SM_NS}><url><loc>https://example.com/a/</loc></url></urlset>').encode())
     check("a WordPress-shaped urlset (BOM, XML declaration, xml-stylesheet PI) still parses",
-          wp is not None and [e.text for e in wp.findall(".//sm:url/sm:loc", sitemap.NS)]
+          wp is not None and [e.text for e in wp.iterfind(SM_LOC)]
           == ["https://example.com/a/"])
     idx = _parsed(sitemap, (f'<sitemapindex {SM_NS}><sitemap><loc>https://example.com/s.xml'
                             '</loc></sitemap></sitemapindex>').encode())
@@ -704,7 +1536,7 @@ def hostile_sitemap_checks(sitemap):
         '<?xml version="1.0" encoding="UTF-16"?>'
         f'<urlset {SM_NS}><url><loc>https://example.com/b/</loc></url></urlset>').encode("utf-16"))
     check("a UTF-16 sitemap still parses", u16 is not None
-          and [e.text for e in u16.findall(".//sm:url/sm:loc", sitemap.NS)] == ["https://example.com/b/"])
+          and [e.text for e in u16.iterfind(SM_LOC)] == ["https://example.com/b/"])
 
     # --- the refusals ------------------------------------------------------------
     benign = ('<?xml version="1.0"?><!DOCTYPE urlset [<!ENTITY x "https://example.com/c/">]>'
@@ -822,7 +1654,13 @@ def bad_response_checks(sitemap):
     # (application/xml: every other sitemap in this test; application/gzip: /gz-N above)
     for name, page, what in (("rank-math.xml", "page-b", "text/xml; charset=UTF-8 (Rank Math, Yoast)"),
                              ("no-type.xml", "page-c", "no Content-Type at all"),
-                             ("octet.xml.gz", "page-d", "a .gz served as application/octet-stream")):
+                             ("octet.xml.gz", "page-d", "a .gz served as application/octet-stream"),
+                             ("encoded.xml.gz", "page-e", "a .gz sent with Content-Encoding: gzip, plain by "
+                                                          "the time curl hands it over"),
+                             ("plain.xml.gz", "page-f", "plain XML under a .gz name"),
+                             ("zipped.xml", "page-g", "gzip bytes under a .xml name"),
+                             ("text.xml", "page-h", "text/plain, known by its first element after a BOM, a prolog and a comment"),
+                             ("text.xml.gz", "page-i", "a .gz served as text/plain")):
         got = fetched(name)
         check(f"still fetched: {what}", isinstance(got, bytes) and f"/{page}<".encode() in got)
 
@@ -838,6 +1676,11 @@ def bad_response_checks(sitemap):
           fetched("404.xml") == "BadResponse: HTTP 404 text/html")
     check("…a 200 that is not XML (a soft 404) by its type",
           fetched("soft-404.xml") == "BadResponse: HTTP 200 text/html, not XML")
+    check("…a soft 404 that opens with an XML prolog too: what follows it is no sitemap",
+          fetched("xhtml.xml") == "BadResponse: HTTP 200 text/html, not XML")
+    t0 = time.monotonic()
+    check("…and a body of 2 million bare prologs is refused at once",
+          not sitemap._opens_as_sitemap(b"<??>" * 2_000_000) and time.monotonic() - t0 < 1)
     check("…a .gz that 404s by its status, never gunzipped into `Not a gzipped file`",
           fetched("gone.xml.gz") == "BadResponse: HTTP 404 text/html")
     check("…a redirect loop by its last hop",
@@ -866,6 +1709,11 @@ def bad_response_checks(sitemap):
           f"WARN: {base}gone.xml.gz: HTTP 404 text/html{listed}" in warns)
     check("end to end: no WARN reads as malformed XML or a bad gzip",
           len(warns) == 3 and "syntax error" not in r.stderr and "gzipped" not in r.stderr)
+    for name, what in (("no-ns.xml", "no namespace"), ("https-ns.xml", "the namespace spelt https://"),
+                       ("no-ns-index.xml", "an index with no namespace")):
+        r = run(base + name)
+        check(f"end to end: a sitemap with {what} lists its page, never its image",
+              r.returncode == 0 and r.stdout.split() == [f"http://localhost:{INT_PORT}/page-j"] and r.stderr == "")
     r = run(base + "404.xml")
     check("end to end: a seed sitemap that 404s is named alone, with no `listed in`",
           r.returncode == 0 and r.stdout == ""
@@ -885,9 +1733,10 @@ def bad_response_checks(sitemap):
 
 
 def main():
-    global INT_PORT, EXT_PORT
+    global INT_PORT, EXT_PORT, RAW_PORT
     int_srv, INT_PORT = _start("INT")
     ext_srv, EXT_PORT = _start("EXT")
+    RAW_PORT = _start_raw()
 
     _install_curl_shim()   # before any curl runs, so runner_checks sees every call
 
@@ -895,11 +1744,14 @@ def main():
     os.environ["LINKCHECK_HOST"] = "localhost"
     os.environ["VERIFY_HOMEPAGE_TOKEN"] = TOKEN
     os.environ["LINKCHECK_WORKERS"] = "2"
+    os.environ["LINKCHECK_SITEMAP_URL"] = "http://localhost/sitemap.xml"   # these servers are http
     linkcheck = _load("linkcheck", "linkcheck.py")
     linkcheck.RETRY_PAUSE = 0              # the pause before the last attempt, not under test
     sitemap = _load("sitemap_urls", "sitemap-urls.py")
 
     extraction_checks(linkcheck)
+    markup_checks(linkcheck)
+    bad_url_checks(linkcheck)
 
     print("linkcheck.py — status() / fetch_html() per-hop token scoping")
 
@@ -940,15 +1792,9 @@ def main():
           any("sub.localhost/gz-link" in u for u in
               linkcheck.extract(f"http://localhost:{INT_PORT}/gz-html", html_gz)))
 
-    # 4c) a redirect loop is no-final-answer (code 0), not a 3xx scored "ok" —
-    #     matches the old `-L --max-redirs` behavior, so a looping internal page
-    #     is still caught as broken.
-    REC.clear()
-    loop_code, _ = linkcheck.status(f"http://localhost:{INT_PORT}/loop")
-    check("status redirect-loop: returns 0 (no final answer)", loop_code == 0)
-    loop_page = _page(linkcheck, f"http://localhost:{INT_PORT}/loop")
-    check("fetch_html redirect-loop: code 0 (no final answer) and no body",
-          loop_page[0] == 0 and loop_page[2] == "")
+    # 4c) a redirect loop is not a 3xx scored "ok": a looping page of ours is caught as broken.
+    check("fetch_html redirect-loop: its name for a code, and not the body of the redirect",
+          _page(linkcheck, f"http://localhost:{INT_PORT}/loop") == ("redirect-loop", False, ""))
 
     # 5) host predicate: subdomains internal, look-alikes external.
     check("is_internal(localhost)", linkcheck.is_internal("http://localhost/x"))
@@ -959,9 +1805,12 @@ def main():
 
     page_outcome_checks(linkcheck)
     retry_checks(linkcheck)
+    loop_checks(linkcheck)
+    dead_host_checks(linkcheck)
 
     print("sitemap-urls.py — fetch() host-gated, per-hop token scoping")
     sitemap._seed_allowed("localhost")
+    sitemap.TOKEN_OVER_HTTP = True         # as main() sets it for a seed that is http://
 
     # 6) sitemap fetch across an internal→external redirect: external gets no token.
     #    The .xml routes answer as XML: a text/html answer is named, never returned.
@@ -985,12 +1834,20 @@ def main():
 
     hostile_sitemap_checks(sitemap)
     bad_response_checks(sitemap)
+    host_checks()
+    zone_checks(linkcheck, sitemap)
+    scheme_checks(linkcheck, sitemap)
+    curl_checks(linkcheck, sitemap)
+    loc_checks(linkcheck)
     runner_checks()
+    pageset_checks()
 
     int_srv.shutdown()
     ext_srv.shutdown()
 
     crash_guard_checks()
+    config_checks()
+    splice_checks()
     crawl_floor_checks()
     noise_checks(linkcheck)
     fence_checks(linkcheck)
@@ -1001,11 +1858,13 @@ def main():
     if FAILS:
         print(f"FAIL — {len(FAILS)} check(s) failed: {', '.join(FAILS)}")
         raise SystemExit(1)
-    print("PASS — token scoping, sitemap pages graded on their own response, the "
-          "hostile-sitemap refusals, a missing sitemap named by its response, "
-          "crash-guard attribution, the crawl-size floor, the report's "
-          "FATAL-first noise cut and the retry before a conn-fail, the "
-          "issue-body cap and the step-summary cap hold.")
+    print("PASS — token scoping by host and scheme, links read as a browser reads them, "
+          "a URL as plain data to curl and the log, sitemap pages graded on their own "
+          "response, the hostile-sitemap refusals, a missing sitemap named by its "
+          "response, an unread one never `clean`, crash-guard attribution, the inputs, "
+          "the crawl-size floor and its reset, the report's FATAL-first noise cut, the "
+          "retry before a conn-fail and its bound on a dead host, the issue-body cap "
+          "and the step-summary cap hold.")
 
 
 def fence_checks(linkcheck):
@@ -1169,6 +2028,92 @@ def crash_guard_checks():
                   r.returncode == rc_want)
 
 
+CRAWL = "Crawl + check every link & image"
+
+
+def _crawl_ctx(**over):
+    """What the crawl step's ${{ }} read, at the action.yml defaults unless `over` says
+    otherwise (a key's `-` and `.` are `_` there)."""
+    ctx = {"inputs.host": "localhost", "inputs.workers": "10", "inputs.verify-token": "",
+           "inputs.allow-file": "scripts/linkcheck-allow.txt", "steps.floor.outputs.decision": "",
+           "inputs.sitemap-url": "http://localhost/sitemap.xml", "steps.sitemap.outputs.pageset": "",
+           "github.repository": "example-org/example-site", "github.server_url": "https://github.com",
+           "github.run_id": "1"}
+    for k in ctx:
+        ctx[k] = over.pop(re.sub(r"[-.]", "_", k), ctx[k])
+    assert not over, over
+    return ctx
+
+
+def config_checks(ay=None):
+    """A setting the crawl cannot use is a fault, never "broken links found".
+
+    LINKCHECK_WORKERS and the allow-file were read at import, outside the crash guard: a
+    ValueError there exits 1, which is this script's code for "I found broken links", so
+    action.yml opened an issue blaming the site for a crawl that never started. Run through
+    the REAL crawl step on an empty page list, so the only thing under test is the setting.
+    """
+    print("\n# a bad workers or allow-file input: exit 2 and no verdict, never `broken`")
+    if ay is None:
+        ay = open(os.path.join(HERE, "..", "action.yml"), encoding="utf-8").read()
+    allow = {"scripts/linkcheck-allow.txt": "# baseline\nhttps://www.example.test/old/\n"}
+
+    def crawl(files=(), **inputs):
+        r = _run_step(ay, CRAWL, _crawl_ctx(**inputs), files=dict({"pages.txt": ""}, **dict(files)))
+        return r.rc, r.files.get("linkcheck-verdict.txt", "").strip(), r.summary, r
+
+    rc, verdict, _, r = crawl(allow)
+    check("control: the defaults and a readable allow-file: clean, exit 0", (rc, verdict) == (0, "clean"))
+    check("…and every ${{ }} the step reads is one this leg stands in for", not r.unknown)
+    for label, inputs, files in (
+            ("workers: '' (an unset variable passed on)", {"inputs_workers": ""}, ()),
+            ("allow-file: '' (the workspace itself, a directory)", {"inputs_allow_file": ""}, ()),
+            ("allow-file: a file that is not there", {"inputs_allow_file": "none.txt"}, ())):
+        rc, verdict, _, _ = crawl(files, **inputs)
+        check(f"{label}: runs on the default, clean, exit 0", (rc, verdict) == (0, "clean"))
+    for value in ("ten", "0", "-4", "2.5"):
+        rc, verdict, summary, _ = crawl(inputs_workers=value)
+        check(f"workers: {value!r}: exit 2, verdict fault, and the summary names the input",
+              (rc, verdict) == (2, "fault") and "workers" in summary and "CRASHED" not in summary)
+    rc, verdict, summary, _ = crawl({"allow.txt": b"https://www.example.test/\xe1\xe2\n"},
+                                    inputs_allow_file="allow.txt")
+    check("an allow-file that is not UTF-8: exit 2, verdict fault, and the summary names the file",
+          (rc, verdict) == (2, "fault") and "allow.txt" in summary and "CRASHED" not in summary)
+
+
+def splice_checks(ay=None):
+    """No caller's value is spliced into a run: body.
+
+    GitHub pastes `${{ inputs.x }}` into the script's TEXT before bash reads it, so a quote
+    in the value ends the string and the rest of it runs. The sitemap, floor and record steps
+    did that with sitemap-url, both crawl-floor inputs and a step output; every value now
+    arrives through `env:`, where it is data. The first check reads every body (the class);
+    the others run the two steps on a value that breaks out of a double-quoted string.
+    """
+    print("\n# action.yml: no value is spliced into a run: body")
+    if ay is None:
+        ay = open(os.path.join(HERE, "..", "action.yml"), encoding="utf-8").read()
+    bodies = _bodies(ay)
+    check(f"every run: body was found ({len(bodies)} steps)", len(bodies) == ay.count("\n      run: |\n") > 4)
+    for step, body in bodies.items():
+        spliced = sorted(set(re.findall(r"\$\{\{\s*(.*?)\s*\}\}", body)) - {"github.action_path"})
+        check(f"`{step}`: its body splices nothing but github.action_path"
+              + (f" (found {', '.join(spliced)})" if spliced else ""), not spliced)
+
+    evil = 'x"; touch PWNED; echo "'
+    argv = "import sys\nopen('argv.txt', 'w').write('\\n'.join(sys.argv[1:]))\nprint('{}')\n"
+    r = _run_step(ay, "Expand sitemap → page list", {
+        "inputs.verify-token": "", "inputs.host": "localhost", "inputs.sitemap-url": evil},
+        scripts={"sitemap-urls.py": argv.format("http://localhost/")})
+    check("a sitemap-url with a quote and a command in it: the command does not run, and the script "
+          "gets the value whole", "PWNED" not in r.files and r.files.get("argv.txt") == evil and r.rc == 0)
+    r = _run_step(ay, "Judge the crawl size against this site's own history", {
+        "steps.sitemap.outputs.pages": "18", "inputs.crawl-floor-fraction": evil,
+        "inputs.crawl-floor-min-history": evil}, scripts={"crawl-floor.py": argv.format("ok")})
+    check("the same in both crawl-floor inputs", "PWNED" not in r.files
+          and r.files.get("argv.txt", "").count(evil) == 2 and r.rc == 0)
+
+
 def crawl_floor_checks(ay=None):
     """The collapsed-crawl floor — the 2026-09-06 shop-astro class.
 
@@ -1296,36 +2241,22 @@ def crawl_floor_checks(ay=None):
     # and on a stub that prints no token at all.
     if ay is None:
         ay = open(os.path.join(HERE, "..", "action.yml"), encoding="utf-8").read()
-    floor_body = textwrap.dedent(ay.split(
-        "- name: Judge the crawl size against this site's own history\n")[1]
-        .split("\n    - name:")[0].split("      run: |\n", 1)[1])
+    floor_step = "Judge the crawl size against this site's own history"
 
-    def run_floor(pages, baseline_content, floor_src=src):
-        """Run the floor step. Returns its exit code, outputs, summary, and the
-        ${{ }} expressions in it this leg has no value for."""
-        with tempfile.TemporaryDirectory() as td:
-            ws, scripts = os.path.join(td, "workspace"), os.path.join(td, "action", "scripts")
-            os.makedirs(ws)
-            os.makedirs(scripts)
-            with open(os.path.join(scripts, "crawl-floor.py"), "w", encoding="utf-8") as f:
-                f.write(floor_src)
-            if baseline_content is not None:
-                with open(os.path.join(ws, ".linkcheck-baseline.json"), "w", encoding="utf-8") as f:
-                    f.write(baseline_content)
-            run, unknown = _evaluate(floor_body, {     # the inputs at their action.yml defaults
-                "github.action_path": os.path.join(td, "action"), "github.workspace": ws,
-                "steps.sitemap.outputs.pages": str(pages), "inputs.crawl-floor-fraction": "0.5",
-                "inputs.crawl-floor-min-history": "3"})
-            out_file, sum_file = os.path.join(td, "gh_out"), os.path.join(td, "gh_sum")
-            r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", run],
-                               cwd=ws, capture_output=True, text=True,
-                               env={"PATH": os.environ.get("PATH", ""),
-                                    "GITHUB_OUTPUT": out_file, "GITHUB_STEP_SUMMARY": sum_file})
-            return (r.returncode,) + tuple(open(p, encoding="utf-8").read() if os.path.exists(p)
-                                           else "" for p in (out_file, sum_file)) + (unknown,)
+    def run_floor(pages, baseline_content, floor_src=src, **inputs):
+        """Run the floor step, its inputs at their action.yml defaults unless given (`_` for
+        `-`). Returns its exit code, outputs, summary, and the ${{ }} expressions this leg
+        has no value for."""
+        r = _run_step(ay, floor_step, {
+            "steps.sitemap.outputs.pages": str(pages),
+            "inputs.crawl-floor-fraction": inputs.get("fraction", "0.5"),
+            "inputs.crawl-floor-min-history": inputs.get("min_history", "3")},
+            files={} if baseline_content is None else {".linkcheck-baseline.json": baseline_content},
+            scripts={"crawl-floor.py": floor_src})
+        return r.rc, r.outputs, r.summary, r.unknown
 
     check("the floor step's run: body was extracted, and every ${{ }} in it is one this leg "
-          "stands in for", "crawl-floor.py" in floor_body and not run_floor(1800, good)[3])
+          "stands in for", "crawl-floor.py" in _bodies(ay)[floor_step] and not run_floor(1800, good)[3])
     for d, pages, baseline, said in (("collapsed", 18, good, "1824"), ("ok", 1800, good, "1824"),
                                      ("no-baseline", 18, None, "NOT judged"),
                                      ("unreadable", 18, "{not json", "not a list")):
@@ -1336,6 +2267,66 @@ def crawl_floor_checks(ay=None):
     rc, outputs, summary, _ = run_floor(18, good, floor_src="import sys\nsys.exit(0)\n")
     check("floor step, no token printed: the summary says `_crawl-floor: unreadable_`, never `ok`",
           rc == 0 and "decision=unreadable\n" in outputs and summary == "_crawl-floor: unreadable_\n")
+
+    # ===== THE INPUTS ========================================================
+    # `nan`, a negative fraction and a min-history over the 13 runs kept switched the floor
+    # off, and '' or text killed its step. Each now counts as the default, or as 13, and says
+    # so. The good history here is 13 runs, the bad crawl 18 pages.
+    full = json.dumps([1824] * 13)
+    for label, given, said in (
+            ("fraction ''", {"fraction": ""}, "using 0.5"), ("fraction 'half'", {"fraction": "half"}, "using 0.5"),
+            ("fraction 'nan'", {"fraction": "nan"}, "using 0.5"), ("fraction '-1'", {"fraction": "-1"}, "using 0.5"),
+            ("fraction '50' (a percentage)", {"fraction": "50"}, "using 0.5"),
+            ("min-history ''", {"min_history": ""}, "using 3"), ("min-history 'three'", {"min_history": "three"}, "using 3"),
+            ("min-history '52'", {"min_history": "52"}, "using 13")):
+        rc, outputs, summary, _ = run_floor(18, full, **given)
+        check(f"crawl-floor-{label}: a collapsed crawl is still caught, and the summary says what was used",
+              rc == 0 and "decision=collapsed\n" in outputs and said in summary)
+        rc, outputs, _, _ = run_floor(1800, full, **given)
+        check("…and a full crawl still passes", rc == 0 and "decision=ok\n" in outputs)
+    rc, outputs, summary, _ = run_floor(18, full, fraction="0.005", min_history="13")
+    check("values that are fine are used as they are, and nothing is said",
+          rc == 0 and "decision=ok\n" in outputs and "using" not in summary)
+    rc, outputs, summary, _ = run_floor(18, "[1824]", min_history="0")
+    check("…min-history 0 too: armed by the first good run",
+          rc == 0 and "decision=collapsed\n" in outputs and "using" not in summary)
+    rc, outputs, summary, _ = run_floor(18, full, floor_src="import sys\nsys.exit(2)\n")
+    check("a floor script that exits 2 does not kill the step: `unreadable`, and the crawl goes on",
+          rc == 0 and "decision=unreadable\n" in outputs)
+
+    # ===== THE RESET =========================================================
+    # A site that legitimately halves stayed `collapsed` for ever: such a run is not recorded,
+    # so the median never moves. One run at fraction 0 starts the history over from its size.
+    record_name, save_name = "Record this crawl's size in the baseline", "Save the crawl-size baseline"
+
+    def run_record(pages, baseline, fraction="0.5"):
+        r = _run_step(ay, record_name, {"steps.sitemap.outputs.pages": str(pages),
+                                        "inputs.crawl-floor-fraction": fraction},
+                      files={".linkcheck-baseline.json": json.dumps(baseline)})
+        return None if r.rc or r.unknown else json.loads(r.files[".linkcheck-baseline.json"])
+
+    def guard(name):
+        """The step's `if:`, its lines joined."""
+        return " ".join(ay.split(f"- name: {name}\n")[1].split("if: ${{", 1)[1].split("}}")[0].split())
+    hist = [1824] * 13
+    check("THE TRAP: after a real shrink to 700 pages every run is `collapsed`, and none is recorded",
+          run_floor(700, json.dumps(hist))[1] == "decision=collapsed\n"
+          and "steps.floor.outputs.decision != 'collapsed'" in guard(record_name))
+    check("neither the record step nor the save step is skipped at fraction 0",
+          "crawl-floor-fraction" not in guard(record_name) + guard(save_name))
+    for zero in ("0", "0.0"):
+        check(f"one run at fraction {zero}: the history starts over from its size",
+              run_record(700, hist, zero) == [700])
+    hist = run_record(700, hist, "0")
+    seen = []
+    for _ in range(3):
+        seen.append(run_floor(700, json.dumps(hist))[1])
+        hist = run_record(700, hist)
+    check("…then back at 0.5: two runs unjudged while the floor re-arms, the third judged and `ok`",
+          seen == ["decision=no-baseline\n"] * 2 + ["decision=ok\n"] and hist == [700] * 4)
+    check("…and it catches a collapse of the smaller site", run_floor(18, json.dumps(hist))[1] == "decision=collapsed\n")
+    check("any other fraction appends, a bad one included",
+          [run_record(700, [1824], f) for f in ("0.5", "", "nan", "-1")] == [[1824, 700]] * 4)
 
     # ===== THE OVERRIDE, EXECUTED ===========================================
     # Everything above grades a pure function. This grades action.yml: extract the
@@ -1531,6 +2522,51 @@ def _step_env(ay, step, ctx):
         env[name], missing = _evaluate(raw, ctx)
         unknown += missing
     return env, unknown
+
+
+def _bodies(ay):
+    """{step name: its run: body, dedented} for every step of action.yml that has one."""
+    steps = [st.split("\n", 1) for st in ay.split("\n    - name: ")[1:]]
+    return {name: textwrap.dedent(rest.split("\n      run: |\n", 1)[1])
+            for name, rest in steps if "\n      run: |\n" in "\n" + rest}
+
+
+def _run_step(ay, step, ctx, files=(), scripts=()):
+    """Run the step named `step` as GitHub does: its `env:` block and its run: body, each
+    ${{ expr }} in them replaced by the text `ctx` has for it, under `bash --noprofile
+    --norc -eo pipefail` in a workspace holding `files` {name: text}. `scripts` {name:
+    source} stand in for scripts of the action. Returns rc, out (stdout, then stderr),
+    outputs, summary, files (what the workspace holds after it) and unknown (the
+    expressions `ctx` has no value for)."""
+    with tempfile.TemporaryDirectory() as td:
+        ws, action, bin_ = (os.path.join(td, d) for d in ("workspace", "action", "bin"))
+        shutil.copytree(HERE, os.path.join(action, "scripts"),
+                        ignore=shutil.ignore_patterns("__pycache__", "selftest.py"))
+        os.mkdir(ws)
+        os.mkdir(bin_)
+        stub = {os.path.join(bin_, "python3"):      # the Python that runs this self-test
+                f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n'}
+        stub.update({os.path.join(action, "scripts", n): t for n, t in dict(scripts).items()})
+        stub.update({os.path.join(ws, n): t for n, t in dict(files).items()})
+        for path, text in stub.items():
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(text if isinstance(text, bytes) else text.encode())
+        os.chmod(os.path.join(bin_, "python3"), 0o755)
+        ctx = dict({"github.action_path": action, "github.workspace": ws}, **ctx)
+        env, unknown = _step_env(ay, step, ctx)
+        body, more = _evaluate(_bodies(ay)[step], ctx)
+        out_file, sum_file = os.path.join(td, "gh_out"), os.path.join(td, "gh_sum")
+        r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", body],
+                           cwd=ws, capture_output=True, text=True,
+                           env=dict(env, PATH=bin_ + os.pathsep + os.environ.get("PATH", ""),
+                                    TMPDIR=td, GITHUB_OUTPUT=out_file, GITHUB_STEP_SUMMARY=sum_file))
+
+        def read(path):
+            return open(path, encoding="utf-8", errors="replace").read() if os.path.isfile(path) else ""
+        return types.SimpleNamespace(
+            rc=r.returncode, out=r.stdout + r.stderr, outputs=read(out_file), summary=read(sum_file),
+            files={n: read(os.path.join(ws, n)) for n in os.listdir(ws)}, unknown=unknown + more)
 
 
 def _cut_checks(label, report, cut, left_out, size, cap):
@@ -1797,6 +2833,8 @@ def step_summary_checks(linkcheck, ay=None, action_path=None):
         return _step_env(ay, "Crawl + check every link & image", {
             "inputs.host": "localhost", "inputs.workers": "2", "inputs.verify-token": "",
             "inputs.allow-file": "scripts/linkcheck-allow.txt", "github.workspace": workspace,
+            "inputs.sitemap-url": "https://www.example.test/sitemap_index.xml",
+            "steps.sitemap.outputs.pageset": "complete",
             "steps.floor.outputs.decision": decision, "github.action_path": action_path,
             "github.repository": repo, "github.server_url": "https://github.com",
             "github.run_id": run_id})

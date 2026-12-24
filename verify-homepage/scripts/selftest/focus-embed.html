@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>focus fixture — stops inside embeds</title>
+<!-- document.activeElement stays on the host while Tab moves inside a shadow root or an iframe. Each embed here
+     holds more stops than the walk's 5-press "not moving" limit, and #after, which has no ring, comes last: it is
+     a finding only if the walk comes out the other side. In the open root one button of eight has no ring and one
+     sits under a cover; the hosts themselves never have one and must not be charged. -->
+<style>
+  body { margin: 0; padding: 16px; font: 16px/1.4 sans-serif; }
+  a:focus-visible { outline: 3px solid #36c; }
+  #after:focus-visible { outline: none; }
+  x-open, x-closed, iframe { display: block; margin: 0 0 16px; }
+</style>
+</head>
+<body>
+<p><a id="before" href="#before">Before</a></p>
+<x-open></x-open>
+<x-closed></x-closed>
+<iframe title="embed" style="width:600px;height:60px" srcdoc="<button>1</button><button>2</button><button>3</button><button>4</button><button>5</button><button>6</button><button>7</button><button>8</button>"></iframe>
+<p><a id="after" href="#after">After every embed</a></p>
+<script>
+  const css = '<style>button { height: 30px; } button:focus-visible { outline: 3px solid #36c; } #noring:focus-visible { outline: none; } .wrap { position: relative; display: inline-block; } .cover { position: absolute; inset: 0; background: #223; }</style>';
+  const plain = (n) => Array.from({ length: n }, (_, i) => `<button>${i + 1}</button>`).join(' ');
+  document.querySelector('x-open').attachShadow({ mode: 'open' }).innerHTML =
+    `${css}${plain(6)} <button id="noring">No ring</button> <span class="wrap"><button id="under">Covered</button><span class="cover"></span></span>`;
+  document.querySelector('x-closed').attachShadow({ mode: 'closed' }).innerHTML = css + plain(8);
+</script>
+</body>
+</html>

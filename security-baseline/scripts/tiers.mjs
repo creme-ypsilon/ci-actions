@@ -30,8 +30,12 @@ export const CHECKS = {
   'wp-nonce-missing':   { tier: 'T1', sev: SEV.WARN },
   'wp-cap-missing':     { tier: 'T1', sev: SEV.WARN },
   'wp-sql-unprepared':  { tier: 'T1', sev: SEV.WARN },
+  'wp-sql-from-request': { tier: 'T1', sev: SEV.WARN }, // request data in a query's text (taint)
   'wp-unserialize':     { tier: 'T1', sev: SEV.WARN },
   'wp-file-include':    { tier: 'T1', sev: SEV.WARN },
+  'wp-code-exec':       { tier: 'T1', sev: SEV.WARN },  // request data run as a command or as code (taint)
+  'wp-ssrf':            { tier: 'T1', sev: SEV.WARN },  // the request picks the host of a server-side call (taint)
+  'wp-tls-verify-off':  { tier: 'T1', sev: SEV.WARN },
   'wp-rest-error-detail': { tier: 'T1', sev: SEV.WARN },
   'wp-rest-error-detail-laundered': { tier: 'T1', sev: SEV.WARN }, // laundered CWE-209 (taint/heuristic); separate id so promoting wp-rest-error-detail doesn't auto-promote these
   'wp-weak-crypto':     { tier: 'T1', sev: SEV.WARN },
@@ -63,8 +67,8 @@ export const CHECKS = {
 
   // ---- T1: promotable WARN (the scanned commit configuring its own scanner, v1.32.0) ----
   'sast-suppressed':     { tier: 'T1', sev: SEV.WARN },  // a semgrep finding a nosemgrep comment on its line would have removed; reported under --disable-nosem
-  'secret-suppressed':   { tier: 'T1', sev: SEV.WARN },  // a gitleaks finding a gitleaks:allow comment on its added line would have removed; the range's runs pass --ignore-gitleaks-allow
-  'scan-config-changed': { tier: 'T1', sev: SEV.WARN },  // .gitleaks.toml / .gitleaksignore / .semgrepignore / osv-scanner.toml added or changed in the range
+  'secret-suppressed':   { tier: 'T1', sev: SEV.WARN },  // a gitleaks finding a gitleaks:allow comment on its added line would have removed; the range's runs pass --ignore-gitleaks-allow; and an added line holding trufflehog:ignore
+  'scan-config-changed': { tier: 'T1', sev: SEV.WARN },  // .gitleaks.toml / .gitleaksignore / .semgrepignore / osv-scanner.toml / .hadolint.yaml added or changed in the range
 
   // ---- T1: promotable WARN (secrets / supply chain / IaC) ----
   'argv-secret':       { tier: 'T1', sev: SEV.WARN },  // a -H/--header value expanding a *TOKEN*/*SECRET*/*KEY*/*PASS* variable into a child's argv (argv-secret.mjs)
@@ -92,12 +96,14 @@ export const isPromotable = (id) => T1_CHECKS.has(id);
 export function baseSev(id) { return (CHECKS[id] || { sev: SEV.WARN }).sev; }
 
 // Parse the `critical-checks` input (comma/space separated) → { promote, ignored }.
-// Only T1 ids are honored; T0 ids are already critical, T2/unknown ids are reported-and-ignored
-// (so a caller can never silently make a T2 advisory or a typo into a blocking gate).
+// Only T1 ids are honored; T0 ids are already critical, T2, reserved and unknown ids are
+// reported-and-ignored (so a caller can never silently make a T2 advisory or a typo into a blocking
+// gate, nor be told that an id no scanner emits now blocks).
 export function parsePromote(raw) {
   const ids = String(raw || '').split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
-  const promote = ids.filter((id) => T1_CHECKS.has(id));
-  const ignored = ids.filter((id) => !T1_CHECKS.has(id));
+  const honored = (id) => T1_CHECKS.has(id) && !RESERVED_CHECKS.has(id);
+  const promote = ids.filter(honored);
+  const ignored = ids.filter((id) => !honored(id));
   return { promote: [...new Set(promote)], ignored: [...new Set(ignored)] };
 }
 
@@ -220,9 +226,9 @@ export function faultAnnotation(name, reason, level = 'error') {
 // that could have produced a CRITICAL here. Pure, so the selftest can render the worst case it allows
 // and hold it under GitHub's 1 MiB step-summary limit.
 export const ICON = { critical: '❌', warn: '⚠️', info: 'ℹ️', ok: '✅' };
-// 13 rows a group (15 until v1.32.0): every emittable id at safe()'s caps must render under 900,000 bytes,
-// and two ids joined then; selftest.mjs holds the worst case.
-export const GROUP_ROWS = 13;
+// 12 rows a group (15 until v1.32.0, 13 until v1.34.0): every emittable id at safe()'s caps must render
+// under 900,000 bytes, and each release added ids; selftest.mjs holds the worst case.
+export const GROUP_ROWS = 12;
 export function reportBody({ graded, crit, warn, info, faults = [], blind = [], infra = [] }) {
   const lines = [];
   const note = (s = '') => lines.push(s);

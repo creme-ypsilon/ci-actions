@@ -102,6 +102,74 @@ export function isDoubleEncoded(s) {
 // to auto-detect the common WC trio for the inc/ex-VAT ordering check.
 const PRICE_FIELD_RE = /(^|[._-])(price|regular_price|sale_price|total|subtotal|amount|gross|net)([._-]|$)/i;
 
+// The `invariants` spellings the analyzer acts on. Any other is a manifest mistake (checkManifest below).
+export const INVARIANT_FORMS = {
+  price: /^(?:price\s*>\s*0|price-?positive)$/i,
+  vat: /^inc.?vat\s*>?=?\s*ex.?vat(?:\s*:.*)?$/i,
+  currency: /^currency\b/i,
+  slug: /^slug\b/i,
+};
+
+// ---------- the manifest, before any fetch ----------
+
+const LIST_KEYS = ['required', 'requiredNullable', 'invariants', 'optional', 'money', 'slug', 'expectFields'];
+const FLAG_KEYS = ['nonEmpty', 'allowExtra'];
+const ENTRY_KEYS = ['name', 'url', 'types', ...LIST_KEYS, ...FLAG_KEYS];
+const TYPE_NAMES = ['string', 'number', 'boolean', 'object', 'array'];
+const isNote = (k) => k.startsWith('_') || k === '$schema';   // `_comment`, `_why`: the author's own
+const isObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+const quote = (v) => (JSON.stringify(v) ?? String(v)).slice(0, 60);
+const urlProblem = (url) => { try { return /^https?:$/.test(new URL(url).protocol) && typeof url === 'string' ? '' : `\`url\` ${quote(url)} is not http(s)`; } catch { return `\`url\` ${quote(url)} is not a URL`; } };
+
+// A mistake the analyzer would skip over in silence (`require`, `uri`, a string where a list belongs)
+// leaves that check off and the gate green, so each is named. Returns { items: [{ name, url, contract }],
+// problems: [{ sev, where, msg }] }; CRITICAL stops the run, WARN is a key that can turn no check off.
+export function checkManifest(doc) {
+  const items = [], problems = [];
+  const eps = Array.isArray(doc) ? doc : isObject(doc) ? doc.endpoints : undefined;
+  if (!Array.isArray(doc) && !isObject(doc)) return { items, problems: [{ sev: SEV.CRIT, where: '', msg: `the manifest is ${quote(doc)}, not {"endpoints":[…]}` }] };
+  const extra = Array.isArray(doc) ? [] : Object.keys(doc).filter((k) => k !== 'endpoints' && !isNote(k));
+  if (eps !== undefined && !Array.isArray(eps)) problems.push({ sev: SEV.CRIT, where: '', msg: '`endpoints` is not a list' });
+  for (const k of extra) problems.push({ sev: eps === undefined ? SEV.CRIT : SEV.WARN, where: '', msg: `unknown top-level key \`${k}\`${eps === undefined ? ', and no `endpoints`' : ''}` });
+  (Array.isArray(eps) ? eps : []).forEach((e, i) => {
+    const where = `endpoint #${i + 1}${e && typeof e.name === 'string' && e.name ? ` "${e.name}"` : ''}`;
+    const bad = (msg) => problems.push({ sev: SEV.CRIT, where, msg });
+    if (!isObject(e)) return bad(`is ${quote(e)}, not an object`);
+    for (const k of Object.keys(e)) if (!ENTRY_KEYS.includes(k) && !isNote(k)) bad(`unknown key \`${k}\` (known: ${ENTRY_KEYS.join(', ')})`);
+    if (e.url === undefined) bad('has no `url`'); else if (urlProblem(e.url)) bad(urlProblem(e.url));
+    if (e.name !== undefined && typeof e.name !== 'string') bad(`\`name\` is ${quote(e.name)}, not a string`);
+    for (const k of LIST_KEYS) if (e[k] !== undefined && !(Array.isArray(e[k]) && e[k].every((x) => typeof x === 'string' && x.trim()))) bad(`\`${k}\` is ${quote(e[k])}, not a list of ${k === 'invariants' ? 'invariants' : 'field names'}`);
+    for (const k of FLAG_KEYS) if (e[k] !== undefined && typeof e[k] !== 'boolean') bad(`\`${k}\` is ${quote(e[k])}, not true or false`);
+    if (e.types !== undefined && !isObject(e.types)) bad(`\`types\` is ${quote(e.types)}, not a path-to-type map`);
+    else for (const [p, t] of Object.entries(e.types || {})) if (!isNote(p) && !TYPE_NAMES.includes(t)) bad(`type ${quote(t)} of \`${p}\` is not one of ${TYPE_NAMES.join(', ')}`);
+    for (const inv of Array.isArray(e.invariants) ? e.invariants : []) if (typeof inv === 'string' && inv.trim() && !Object.values(INVARIANT_FORMS).some((re) => re.test(inv.trim()))) bad(`unrecognised invariant ${quote(inv)} (known: price>0, currency, currency:<field>, incVat>=exVat:<inc>,<ex>, slug)`);
+    const { url, name, ...rest } = e;
+    items.push({ name: name || url, url, contract: Object.fromEntries(Object.entries(rest).filter(([k]) => !isNote(k))) });
+  });
+  return { items, problems };
+}
+// The `endpoints` input: a name-to-URL map, checked against the transport and encoding floors only.
+export function checkEndpointMap(map) {
+  if (!isObject(map)) return { items: [], problems: [{ sev: SEV.CRIT, where: '', msg: `the endpoints input is ${quote(map)}, not a {"name":"url"} map` }] };
+  const all = Object.entries(map);
+  return {
+    items: all.map(([name, url]) => ({ name, url, contract: {} })),
+    problems: all.filter(([, url]) => urlProblem(url)).map(([name, url]) => ({ sev: SEV.CRIT, where: `"${name}"`, msg: urlProblem(url) })),
+  };
+}
+
+// The top-level keys `price>0` floors when no `money` is declared: the selling and regular price, and
+// their tax-suffixed twins. `sale_price`, `total_sales`, a discount or a fee may be 0; `price_html` is text.
+const TAX_IN = '(?:inc|incl|including|gross)(?:_(?:tax|vat))?', TAX_EX = '(?:ex|exc|excl|excluding|net)(?:_(?:tax|vat))?';
+const PRICE_FLOOR_RE = new RegExp(`^(?:regular_)?price(?:_(?:${TAX_IN}|${TAX_EX}))?$`, 'i');
+// The inc/ex-VAT twins found by name: one money stem under both suffixes (`price_including_tax` and
+// `price_excluding_tax`, `total_inc` and `total_ex`). A bare `net` in a key says nothing: `net_content`.
+export function vatPairs(keys) {
+  const split = (re) => new Map(keys.map((k) => [k, k.match(re)]).filter(([, m]) => m).map(([k, m]) => [m[1].toLowerCase(), k]));
+  const inc = split(new RegExp(`^(.*(?:price|total|amount))_${TAX_IN}$`, 'i')), ex = split(new RegExp(`^(.*(?:price|total|amount))_${TAX_EX}$`, 'i'));
+  return [...inc].filter(([stem]) => ex.has(stem)).map(([stem, k]) => [k, ex.get(stem)]);
+}
+
 // ---------- the per-payload analyzer ----------
 
 // input: { name, url, status, contentType, json (parsed) OR parseError, contract }
@@ -122,7 +190,7 @@ export function analyzePayload(input) {
     return out;
   }
   if (status !== undefined && !(status >= 200 && status < 300)) {
-    add(f('http-2xx', SEV.CRIT, `endpoint returned HTTP ${status} (expected 2xx) — consumer gets no payload`));
+    add(f('http-2xx', SEV.CRIT, `endpoint returned HTTP ${status}${input.redirectFault ? `, ${input.redirectFault}` : ''} (expected 2xx) — consumer gets no payload`));
     return out;
   }
   add(f('http-2xx', SEV.OK, `HTTP ${status ?? '200'} · JSON parsed`));
@@ -219,40 +287,37 @@ export function analyzePayload(input) {
   }
 
   // ---- money / encoding invariants (T0) ----
-  // Always honor explicit `price>0`-style invariants too (parsed below). The price floor
-  // only fires when the invariant set asks for it OR a money field is explicitly declared —
-  // auto-detected sale_price=0 is legitimately "no sale", so we DON'T floor auto-detected
-  // fields on value, only declared ones.
-  const wantsPriceFloor = invariants.some((i) => /price\s*>\s*0|price-?positive/i.test(i)) || declaredMoney.length > 0;
-  if (wantsPriceFloor) {
-    for (const path of moneyPaths) {
+  // The floor covers the declared money fields, else, when `price>0` asks for it, the price keys the
+  // payload itself carries. An auto-detected sale_price=0 is legitimately "no sale", so it is not one.
+  const priceInv = invariants.find((i) => INVARIANT_FORMS.price.test(i));
+  if (declaredMoney.length || priceInv) {
+    const floor = declaredMoney.length ? declaredMoney : [...moneyPaths].filter((k) => PRICE_FLOOR_RE.test(k));
+    if (!floor.length) add(f('invariant-declared', SEV.WARN, `invariant "${priceInv}" found no price key in the payload — name the field(s) in \`money\``));
+    for (const path of new Set(floor)) {
       const { found, value } = getPath(subject, path);
       if (!found || value === null || value === undefined || value === '') continue;
       const m = toMoney(value);
       if (m === null) { add(f('invariant-price', SEV.CRIT, `money field \`${path}\` is not a number: ${JSON.stringify(value).slice(0, 40)}`)); continue; }
-      if (declaredMoney.includes(path) && m <= 0) add(f('invariant-price', SEV.CRIT, `money field \`${path}\` is ${m} (expected > 0)`));
+      if (m <= 0) add(f('invariant-price', SEV.CRIT, `money field \`${path}\` is ${m} (expected > 0)`));
     }
   }
 
   // inc-VAT >= ex-VAT when both present. The contract can pin the pair via an invariant
-  // `incVat>=exVat:price_inc,price_ex`; otherwise auto-detect the WC convention
-  // (price_including_tax vs price_excluding_tax / price vs price_excluding_tax).
-  const vatInv = invariants.find((i) => /inc.?vat\s*>?=?\s*ex.?vat|incvat>=exvat/i.test(i));
+  // `incVat>=exVat:price_inc,price_ex`; otherwise every pair vatPairs() finds by name.
+  const vatInv = invariants.find((i) => INVARIANT_FORMS.vat.test(i));
   let incPath, exPath;
   if (vatInv) {
     const m = vatInv.split(':')[1];
     if (m) { const [a, b] = m.split(',').map((s) => s.trim()); incPath = a; exPath = b; }
   }
-  if (!incPath || !exPath) {
-    const keys = (subject && typeof subject === 'object' && !Array.isArray(subject)) ? Object.keys(subject) : [];
-    incPath = incPath || keys.find((k) => /price_including_tax|price_inc|total_inc|gross/i.test(k));
-    exPath = exPath || keys.find((k) => /price_excluding_tax|price_ex|total_ex|net/i.test(k));
-  }
-  if (incPath && exPath) {
-    const inc = toMoney(getPath(subject, incPath).value);
-    const ex = toMoney(getPath(subject, exPath).value);
-    if (inc !== null && ex !== null && inc < ex) {
-      add(f('invariant-vat', SEV.CRIT, `inc-VAT \`${incPath}\`=${inc} < ex-VAT \`${exPath}\`=${ex} — tax math inverted (consumer would show a price below net)`));
+  const keys = (subject && typeof subject === 'object' && !Array.isArray(subject)) ? Object.keys(subject) : [];
+  for (const [incKey, exKey] of incPath && exPath ? [[incPath, exPath]] : vatPairs(keys)) {
+    const inc = toMoney(getPath(subject, incKey).value);
+    const ex = toMoney(getPath(subject, exKey).value);
+    // A refund's amounts are both negative, and its gross is the one further from zero.
+    const inverted = inc < 0 && ex < 0 ? inc > ex : inc < ex;
+    if (inc !== null && ex !== null && inverted) {
+      add(f('invariant-vat', SEV.CRIT, `inc-VAT \`${incKey}\`=${inc} < ex-VAT \`${exKey}\`=${ex} — tax math inverted (consumer would show a price below net)`));
     }
   }
 

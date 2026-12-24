@@ -22,6 +22,7 @@ name: linkcheck engine self-test
 #   broken → OPEN the issue        clean  → CLOSE it
 #   fault  → do NEITHER            unset  → do NEITHER   ← the regression's real mechanism
 #   collapsed → do NEITHER, even though the links came back clean (added 2026-09-06)
+#   incomplete → do NEITHER: a sitemap nobody could read (v1.34.0)
 #
 # THE COLLAPSED PASS (3b) IS AN A/B AGAINST PASS 4. Both crawl the same one-page
 # clean fixture; only the baseline file differs. So a broken floor does not make 3b
@@ -53,6 +54,10 @@ on:
     paths:
       - 'linkcheck/**'
       - '.github/workflows/linkcheck-selftest.yml'
+  pull_request:
+    paths:
+      - 'linkcheck/**'
+      - '.github/workflows/linkcheck-selftest.yml'
   workflow_dispatch: {}
 
 permissions:
@@ -68,6 +73,7 @@ jobs:
 
   issue-lifecycle:
     name: issue lifecycle (live — broken opens; fault/unset do nothing; clean closes)
+    if: github.event_name != 'pull_request'   # it opens and closes a real issue: a fork's token cannot
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # Title-keyed state on a shared repo: two overlapping runs would fight over ONE
@@ -329,6 +335,38 @@ jobs:
           echo "✓ collapsed crawl left #$ISSUE open and untouched"
           # Pass 4 must run WITHOUT a baseline, or it collapses too and never closes.
           rm -f .linkcheck-baseline.json
+
+      # ---- 3c. INCOMPLETE → the issue must be left ALONE ------------------------
+      # The second A/B against pass 4: the same clean page, plus a child sitemap nobody could
+      # read (ok.html, 200 text/html). Its pages used to be dropped with a WARN and the issue
+      # closed. COMMENTS_BEFORE still holds: 3b has just asserted it.
+      - name: 'INCOMPLETE pass (clean links, but a child sitemap could not be read)'
+        id: incomplete
+        continue-on-error: true
+        uses: ./linkcheck
+        with:
+          sitemap-url: 'http://127.0.0.1:8099/sitemap_index_unread.xml'
+          host: '127.0.0.1'
+          workers: '4'
+          manage-issue: 'true'
+          manage-baseline: 'false'
+
+      - name: Assert an INCOMPLETE page set wrote NOTHING, and did not close the issue
+        run: |
+          v=$(cat linkcheck-verdict.txt 2>/dev/null || true)
+          [ "$v" = "fault" ] || { echo "::error::expected verdict=fault from an incomplete page set, got '$v'"; exit 1; }
+          grep -q 'PAGE SET INCOMPLETE' linkcheck-report.txt \
+            || { echo "::error::the report does not name the unread sitemap — the fault came from somewhere else"; exit 1; }
+          [ "${{ steps.incomplete.outcome }}" = "failure" ] \
+            || { echo "::error::an incomplete page set exited 0"; exit 1; }
+          state=$(gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE" --jq .state) \
+            || { echo "::error::INFRA — state probe failed"; exit 1; }
+          [ "$state" = "open" ] || { echo "::error::AN UNREAD SITEMAP CLOSED #$ISSUE — nobody knows which pages it named"; exit 1; }
+          after=$(gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE/comments" --jq 'length') \
+            || { echo "::error::INFRA — comment probe failed"; exit 1; }
+          [ "$after" = "$COMMENTS_BEFORE" ] \
+            || { echo "::error::an incomplete page set wrote to #$ISSUE (${COMMENTS_BEFORE}→${after})"; exit 1; }
+          echo "✓ incomplete page set left #$ISSUE open and untouched"
 
       # ---- 4. CLEAN → the issue must be CLOSED ----------------------------------
       # Same sitemap as 3b, no baseline: the floor is unarmed, the crawl is clean,

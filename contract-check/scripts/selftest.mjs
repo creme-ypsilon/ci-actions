@@ -6,7 +6,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createServer } from 'node:http';
-import { spawn } from 'node:child_process';
+import { createServer as createTlsServer } from 'node:https';
+import { createServer as createTcpServer } from 'node:net';
+import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   SEV, T0_CHECKS, T1_CHECKS, analyzePayload, getPath, jsonType, toMoney, isDoubleEncoded,
@@ -119,6 +121,26 @@ console.log('\n# CRITICAL: inc-VAT < ex-VAT');
 {
   const p = clone(GOOD_WC_PRODUCT); p.price_including_tax = '14.00'; p.price_excluding_tax = '14.00';
   check('inc-VAT == ex-VAT (tax-free) → NOT flagged', !sevOf(A(p), 'invariant-vat').includes(SEV.CRIT));
+}
+
+console.log('\n# `price>0` with no `money` declared, and the inc/ex pair found by name');
+{
+  const P0 = { required: ['id'], invariants: ['price>0'] };
+  const floor = (over) => A({ id: 1, price: '9.00', regular_price: '9.00', sale_price: '0', total_sales: 0, price_html: '<b>9</b>', currency: 'EUR', ...over }, P0).filter((x) => x.sev !== SEV.OK);
+  for (const [k, v] of [['price', 0], ['price', '-5.00'], ['regular_price', '0'], ['price_including_tax', 0]]) {
+    const got = floor({ [k]: v });
+    check(`price>0 alone: ${k}=${v} → one invariant-price CRITICAL`, got.length === 1 && got[0].id === 'invariant-price' && got[0].sev === SEV.CRIT && got[0].msg.includes(`\`${k}\``), JSON.stringify(got));
+  }
+  check('…sale_price 0, total_sales 0 and price_html beside good prices → silent', floor({}).length === 0, JSON.stringify(floor({})));
+  const none = A({ id: 1, prices: { price: '0' } }, P0).filter((x) => x.sev !== SEV.OK);
+  check('…a payload with no price key → invariant-declared WARN: the floor looked at nothing', none.length === 1 && none[0].id === 'invariant-declared' && none[0].sev === SEV.WARN, JSON.stringify(none));
+
+  const vat = (p) => sevOf(A({ id: 1, ...p }, { required: ['id'] }), 'invariant-vat').join();
+  check('net_content beside price_including_tax is no ex-VAT price', vat({ price_including_tax: 12, net_content: 750 }) === '');
+  check('…nor network_id, nor a price_extra', vat({ price_including_tax: 12, network_id: 99 }) === '' && vat({ price_inc_tax: 12, price_extra: 40 }) === '');
+  check('the WooCommerce pair is found by name', vat({ price_including_tax: 10, price_excluding_tax: 12 }) === 'critical' && vat({ price_including_tax: 12, price_excluding_tax: 10 }) === '');
+  check('a refund\'s negative pair is in order when its gross is the one further from zero', vat({ total_inc: -12, total_ex: -10 }) === '' && vat({ total_inc: -10, total_ex: -12 }) === 'critical' && vat({ total_inc: -1, total_ex: 5 }) === 'critical');
+  check('…and its suffixed equivalents', vat({ total_inc: 10, total_ex: 12 }) === 'critical' && vat({ price_gross: 10, price_net: 12 }) === 'critical' && vat({ price_incl_vat: 10, price_excl_vat: 12 }) === 'critical');
 }
 
 console.log('\n# CRITICAL: currency missing while priced');
@@ -305,6 +327,30 @@ console.log('\n# report + annotation encoding (pure)');
   check('annotations: a WARN finding is never annotated', !out.some((l) => l.includes('optional-null')) && annotations([warnOnly]).length === 0);
 }
 
+// One port that speaks TLS and plaintext, as 443 and 80 do for one host. /down redirects https to http.
+// Returns each request as `<scheme> <path> <token or ->`. The certificate is made here, never committed.
+async function tokenHops(dir, act) {
+  const seen = [], key = path.join(dir, 'k.pem'), cert = path.join(dir, 'c.pem');
+  if (!fs.existsSync(key)) execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', cert, '-days', '2', '-subj', '/CN=localhost'], { stdio: 'ignore' });
+  const answer = (scheme) => (req, res) => {
+    seen.push(`${scheme} ${req.url} ${req.headers['x-verify-source'] || '-'}`);
+    if (req.url === '/down') { res.writeHead(301, { location: `http://${req.headers.host}/landed` }); return res.end(); }
+    res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"id":1}');
+  };
+  const tls = createTlsServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, answer('https')), clear = createServer(answer('http'));
+  const front = createTcpServer((sock) => sock.once('data', (d) => { sock.pause(); (d[0] === 22 ? tls : clear).emit('connection', sock); sock.unshift(d); process.nextTick(() => sock.resume()); }).on('error', () => {}));
+  await new Promise((r) => front.listen(0, 'localhost', r));
+  try { await act(`localhost:${front.address().port}`); } finally { front.close(); }
+  return seen;
+}
+
+console.log('\n# net.mjs is one file, restated');
+for (const other of ['form-protection', 'seo-aeo']) {
+  const read = (p) => { try { return fs.readFileSync(fileURLToPath(new URL(p, import.meta.url)), 'utf8'); } catch { return null; } };
+  const theirs = read(`../../${other}/scripts/net.mjs`);
+  check(`net.mjs is byte for byte ${other}'s`, theirs !== null && theirs === read('./net.mjs'));
+}
+
 console.log('\n# check.mjs end to end — the job log carries the report; CRITICALs annotate');
 {
   // check.mjs runs a top-level IIFE, so it is exercised as a PROCESS against a local server. The
@@ -315,10 +361,26 @@ console.log('\n# check.mjs end to end — the job log carries the report; CRITIC
   delete broken.price;                                                  // required-present CRITICAL
   broken.name = 'Lamp &amp;amp;\n::error title=forged::pwned-name';     // invariant-encoding CRITICAL
   broken['x\n::warning::pwned-key'] = 1;                                // unexpected-field (T1 WARN)
+  // A body that keeps coming, up to 160 MiB: `streamed` says how much of it the reader took.
+  let streamed = 0, zeroHits = 0;
+  const endless = (res, type) => {
+    const chunk = Buffer.alloc(1 << 20, 0x20);
+    streamed = 0;
+    res.writeHead(200, { 'content-type': type });
+    const more = () => { while (!res.destroyed) { streamed += chunk.length; if (streamed >= 160 * chunk.length) return res.end(chunk); if (!res.write(chunk)) return res.once('drain', more); } };
+    more();
+  };
   const server = createServer((req, res) => {
     const send = (status, type, body) => { res.writeHead(status, { 'content-type': type }); res.end(body); };
+    if (req.url === '/wp-json/zero') { zeroHits++; return send(200, 'application/json', JSON.stringify({ id: 1, price: '0', currency: 'EUR' })); }
     if (req.url === '/wp-json/good') return send(200, 'application/json', JSON.stringify([GOOD_WC_PRODUCT]));
     if (req.url === '/wp-json/broken') return send(200, 'application/json', JSON.stringify(broken));
+    if (req.url === '/wp-json/loop') { res.writeHead(301, { location: '/wp-json/loop' }); return res.end(); }
+    // A bot challenge that redirects to its own URL: one lets the caller in once its cookie returns, one never does.
+    if (req.url === '/wp-json/challenge') { if (/pass=1/.test(req.headers.cookie || '')) return send(200, 'application/json', JSON.stringify(GOOD_WC_PRODUCT)); res.writeHead(307, { location: '/wp-json/challenge', 'set-cookie': 'pass=1; Path=/' }); return res.end(); }
+    if (req.url === '/wp-json/never') { res.writeHead(307, { location: '/wp-json/never', 'set-cookie': `turn=${Date.now()}; Path=/` }); return res.end(); }
+    if (req.url === '/wp-json/app-link') { res.writeHead(302, { location: 'app://open' }); return res.end(); }
+    if (req.url === '/wp-json/endless') return endless(res, 'application/json');
     if (req.url === '/wp-json/html') return send(200, 'text/html', 'x\n::echo::on\n::error::pwned-body');
     // Endpoints the origin refuses: a WAF/auth challenge, a rate limit, a 5xx.
     const refused = { '/wp-json/refused-403': 403, '/wp-json/refused-403-again': 403, '/wp-json/refused-429': 429, '/wp-json/refused-503': 503 }[req.url];
@@ -411,7 +473,9 @@ console.log('\n# check.mjs end to end — the job log carries the report; CRITIC
     // (E) The early exits run before check.mjs's first await, i.e. while the module is still
     // evaluating, so anything they touch must already be initialized (no TDZ crash).
     const e = await run({});
-    check('no input: skipped, exit 0, printed once, no crash', e.status === 0 && once(e) && e.stdout.includes('nothing to check (skipped)'), why(e));
+    check('no input: skipped, exit 0, printed once, no crash', e.status === 0 && once(e) && e.stdout.includes('- ⚠️ no `endpoints`/`manifest` configured — nothing to check (skipped)'), why(e));
+    const eg = await run({ GITHUB_ACTIONS: 'true', FAIL_ON_CRITICAL: 'true' });
+    check('…on Actions, a ::warning says so, after the report', eg.status === 0 && eg.stdout.endsWith('::warning title=contract-check::neither endpoints nor manifest is set, so nothing was checked\n') && once(eg), why(eg));
     const f = await run({ MANIFEST: path.join(tmp, 'no-such-contract.json'), GITHUB_ACTIONS: 'true', FAIL_ON_CRITICAL: 'true' });
     check('an unreadable manifest: BLOCKED — bad config (exit 1), printed once, no crash', f.status === 1 && once(f) && f.stdout.includes('BLOCKED — bad config.'), why(f));
     check('…annotated as the one CRITICAL it counts, at the manifest', JSON.stringify(commands(f.stdout)) === JSON.stringify([`::error title=contract-check config-error::config-error at manifest ${path.join(tmp, 'no-such-contract.json')}`]), JSON.stringify(commands(f.stdout)));
@@ -445,6 +509,74 @@ console.log('\n# check.mjs end to end — the job log carries the report; CRITIC
     const none = await run({ ENDPOINTS: JSON.stringify({ catalog: `${BASE}/wp-json/good` }), FAIL_ON_CRITICAL: 'true' });
     check('no endpoint refused: PASS (exit 0), no warning, the full PASS line', none.status === 0 && none.stdout.includes('**critical: 0 · warnings: 0 · info: 0**')
       && none.stdout.includes('\nPASS — every consumed payload still satisfies its contract.') && !none.stdout.includes('no endpoints tested'), why(none));
+
+    // (G) A redirect chain that never lands is that endpoint's answer, not a network fault: until now it
+    // was "fetch failed — infra issue", and a loop beside a healthy endpoint passed.
+    for (const [route, what] of [['loop', 'HTTP 301, a redirect loop'], ['app-link', 'HTTP 302, a redirect to no http(s) URL']]) {
+      const loop = await run({ ENDPOINTS: JSON.stringify({ catalog: `${BASE}/wp-json/good`, gone: `${BASE}/wp-json/${route}` }), FAIL_ON_CRITICAL: 'true' });
+      check(`/${route} beside a healthy endpoint BLOCKS on http-2xx, naming why`, loop.status === 1 && loop.stdout.includes(`\`http-2xx\` — endpoint returned ${what} (expected 2xx)`), why(loop));
+    }
+    const wall = await run({ ENDPOINTS: JSON.stringify({ passed: `${BASE}/wp-json/challenge`, walled: `${BASE}/wp-json/never` }), FAIL_ON_CRITICAL: 'true' });
+    check('a challenge its cookie opens is tested; one no cookie opens is a ⚠️ and no verdict', wall.status === 0 && wall.stdout.includes('1 endpoint(s) did not answer (⚠️ above)') && wall.stdout.includes('fetch failed (a redirect loop that sets a new cookie at every turn'), why(wall));
+    const secret = await run({ ENDPOINTS: JSON.stringify({ catalog: `${BASE}/wp-json/good` }), VERIFY_TOKEN: 'sek-1\nret-2', FAIL_ON_CRITICAL: 'true' });
+    check('verify-token with a line break in it: named, never printed, and the endpoint is tested without it', secret.status === 0 && secret.stdout.includes('- ⚠️ input `verify-token` is "(not shown)"') && secret.stdout.includes(`[${BASE}/wp-json/good]`) && !/sek-1|ret-2/.test(secret.stdout + secret.stderr), why(secret));
+    const fat = await run({ ENDPOINTS: JSON.stringify({ catalog: `${BASE}/wp-json/good`, fat: `${BASE}/wp-json/endless` }), FAIL_ON_CRITICAL: 'true' });
+    check('an endless body is cut off at the cap, a ⚠️ and not a verdict', fat.status === 0 && streamed < 100 * (1 << 20) && fat.stdout.includes('fetch failed (body over 52428800 bytes)'), `${why(fat)}, ${streamed} B taken`);
+
+    // (H) Inputs: true/false in any case; anything else is named in the report and takes the default.
+    const DOWN = JSON.stringify({ gone: `${BASE}/wp-json/no-such-route` });
+    for (const v of ['True', 'TRUE', ' true ']) { const r = await run({ ENDPOINTS: DOWN, FAIL_ON_CRITICAL: v }); check(`fail-on-critical: "${v}" enforces, silently`, r.status === 1 && !r.stdout.includes('⚠️ input'), why(r)); }
+    const yes = await run({ ENDPOINTS: DOWN, FAIL_ON_CRITICAL: 'yes' });
+    check('fail-on-critical: "yes" stays report-only and says so', yes.status === 0 && yes.stdout.includes('- ⚠️ input `fail-on-critical` is "yes" (want true or false) — using false') && yes.stdout.includes('· warnings: 1 ·'), why(yes));
+    const neg = await run({ ENDPOINTS: JSON.stringify({ catalog: `${BASE}/wp-json/good`, gone: `${BASE}/wp-json/no-such-route` }), FAIL_ON_CRITICAL: 'true', MAX_ENDPOINTS: '-5' });
+    check('max-endpoints: -5 is named and takes 25: it checked one endpoint and passed', neg.status === 1 && neg.stdout.includes('- endpoints checked: 2\n') && neg.stdout.includes('⚠️ input `max-endpoints` is "-5"'), why(neg));
+
+    // (J) Two contracts on one URL both run, on one fetch: the second was dropped as a duplicate, so an
+    // `endpoints` entry switched the manifest's contract for that URL off.
+    const withManifest = (doc, extra = {}) => { fs.writeFileSync(manifest, JSON.stringify(doc)); return run({ MANIFEST: manifest, FAIL_ON_CRITICAL: 'true', ...extra }); };
+    const zero = { url: `${BASE}/wp-json/zero` };
+    const both = await withManifest({ endpoints: [{ name: 'ids', ...zero, required: ['id'] }, { name: 'priced', ...zero, money: ['price'] }, { name: 'priced again', ...zero, money: ['price'] }] }, { ENDPOINTS: JSON.stringify({ floor: zero.url }) });
+    check('three distinct contracts on one URL all run, the repeated one once', both.status === 1 && both.stdout.includes('- endpoints checked: 1 (3 contracts)') && both.stdout.includes('**critical: 1 ·') && both.stdout.includes('money field price is 0') && !both.stdout.includes('priced again'), why(both));
+    check('…on one fetch', zeroHits === 1, `${zeroHits} fetches`);
+    const capped = await withManifest({ endpoints: [{ ...zero, required: ['id'] }, { ...zero, slug: ['id'] }, { url: `${BASE}/wp-json/no-such-route` }] }, { MAX_ENDPOINTS: '2' });
+    check('max-endpoints counts URLs: a second contract pushes no endpoint out', capped.stdout.includes('`http-2xx`') && !capped.stdout.includes('capped at'), why(capped));
+
+    // (K) Manifest mistakes the analyzer skipped over in silence, each beside a healthy endpoint.
+    const good = { name: 'catalog', url: `${BASE}/wp-json/good` };
+    const MISTAKES = [
+      [{ ...good, require: ['id'] }, 'unknown key require'], [{ ...good, mony: ['price'] }, 'unknown key mony'],
+      [{ name: 'p', uri: good.url }, 'has no url'], [{ ...good, url: '/wp-json/good' }, 'is not a URL'],
+      [{ ...good, required: 'price' }, 'required is "price", not a list of field names'], [{ ...good, money: [1] }, 'money is 1, not a list'],
+      [{ ...good, types: { id: 'integer' } }, 'type "integer" of id is not one of string, number'], [{ ...good, types: ['id'] }, 'not a path-to-type map'],
+      [{ ...good, invariants: ['stock>0'] }, 'unrecognised invariant "stock0"'], [{ ...good, nonEmpty: 'yes' }, 'nonEmpty is "yes", not true or false'],
+      ['catalog', 'is "catalog", not an object'],
+    ];
+    for (const [entry, msg] of MISTAKES) {
+      const r = await withManifest({ endpoints: [good, entry] });
+      check(`manifest mistake: ${msg}`, r.status === 1 && r.stdout.includes('- ❌ **config error** — manifest ') && r.stdout.includes(', endpoint #2') && r.stdout.includes(msg) && r.stdout.includes('BLOCKED — bad config.'), `${why(r)} ${r.stdout.slice(0, 400)}`);
+    }
+    const two = await withManifest({ endpoints: [{ ...good, require: ['id'], mony: ['price'] }] }, { GITHUB_ACTIONS: 'true', FAIL_ON_CRITICAL: 'false' });
+    check('two mistakes: both named, counted and annotated; report-only still exits 0', two.status === 0 && two.stdout.includes('**critical: 2 ·')
+      && JSON.stringify(commands(two.stdout)) === JSON.stringify(Array(2).fill(`::warning title=contract-check config-error::config-error at manifest ${manifest}, endpoint #1 "catalog"`)), JSON.stringify(commands(two.stdout)));
+    for (const [doc, msg] of [[null, 'the manifest is null'], [{ endpoint: [good] }, 'unknown top-level key endpoint, and no endpoints'], [{ endpoints: good }, 'endpoints is not a list']]) {
+      const r = await withManifest(doc, { ENDPOINTS: JSON.stringify({ catalog: good.url }) });
+      check(`manifest mistake: ${msg}`, r.status === 1 && r.stdout.includes('BLOCKED — bad config.') && r.stdout.includes(msg), why(r));
+    }
+    const inline = await run({ ENDPOINTS: JSON.stringify({ catalog: good.url, cart: '/wp-json/cart' }), FAIL_ON_CRITICAL: 'true' });
+    check('an endpoints-input value that is no URL is a config error too', inline.status === 1 && inline.stdout.includes('the endpoints input, "cart": url "/wp-json/cart" is not a URL'), why(inline));
+    // Legal: the author's own keys at any level, a top-level extra (a ⚠️: it turns no check off), and
+    // every key and spelling the README and example-manifest.json use.
+    const notes = await withManifest({ $schema: 'x', _comment: 'c', version: 2, endpoints: [{ ...good, ...WC_CONTRACT, _why: 'w', types: { ...WC_CONTRACT.types, _note: 'n' }, invariants: [...WC_CONTRACT.invariants, 'slug', 'price-positive', 'currency:currency'], nonEmpty: true, allowExtra: true, requiredNullable: ['sale_price'] }] });
+    check('_comment-style keys and every documented key pass; an unknown top-level key is one ⚠️', notes.status === 0 && notes.stdout.includes('**critical: 0 · warnings: 1 ·') && notes.stdout.includes('⚠️ config — ') && notes.stdout.includes('unknown top-level key version'), why(notes));
+    const example = JSON.parse(fs.readFileSync(fileURLToPath(new URL('../example-manifest.json', import.meta.url)), 'utf8').replaceAll('https://cms.example.gr', DEAD));
+    const ex = await withManifest(example);
+    check('example-manifest.json validates (its host is unreachable here, so nothing is tested)', ex.stdout.includes('no endpoints tested') && !ex.stdout.includes('config'), why(ex));
+
+    // (I) The token over cleartext http: one port answers both TLS and plaintext, and https redirects down.
+    const seen = await tokenHops(tmp, (base) => run({ ENDPOINTS: JSON.stringify({ a: `https://${base}/down` }), VERIFY_TOKEN: 'e2e-token', NODE_TLS_REJECT_UNAUTHORIZED: '0' }));
+    check('https wired: the token rides https and never the http hop', seen.includes('https /down e2e-token') && seen.includes('http /landed -'), JSON.stringify(seen));
+    const plain = await tokenHops(tmp, (base) => run({ ENDPOINTS: JSON.stringify({ a: `http://${base}/landed` }), VERIFY_TOKEN: 'e2e-token' }));
+    check('http wired by the caller: the token goes, as before', plain.includes('http /landed e2e-token'), JSON.stringify(plain));
   } finally {
     server.close();
     fs.rmSync(tmp, { recursive: true, force: true });

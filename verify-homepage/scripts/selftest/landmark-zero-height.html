@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>landmark fixture — 0-height boxes that render, and ones that do not</title>
+<!-- Every landmark here has a 0-height box of its own. The `ok-` ones show content (a fixed navbar, floats, a
+     fixed bar inside a clipping landmark, which does not clip it, a fixed bar in a shadow root); the `bad-` ones show
+     nothing (empty, clipped floats, a zero-height clipping wrapper, hidden, transparent, sr-only text of either
+     idiom, an off-canvas drawer, a display:none ancestor) and must stay collapsed. -->
+<style>
+  body { margin: 0; font: 16px/1.4 sans-serif; }
+  .bar { position: fixed; left: 0; right: 0; height: 40px; background: #ddd; }
+  .left { float: left; width: 200px; height: 40px; background: #eee; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .after { clear: both; height: 60px; }
+</style>
+</head>
+<body>
+<header id="ok-fixed"><nav class="bar" style="top:0">Navbar</nav></header>
+<header id="ok-floats"><div class="left">Logo</div><div class="left">Menu</div></header>
+<div class="after"></div>
+<header id="ok-fixed-in-clip" style="height:0;overflow:hidden"><nav class="bar" style="top:50px">Navbar</nav></header>
+<header id="ok-shadow"><x-bar></x-bar></header>
+<header id="bad-empty"></header>
+<header id="bad-clipped" style="height:0;overflow:hidden"><div class="left">Logo</div></header>
+<header id="bad-clipped-inside"><div style="height:0;overflow:clip"><div class="left">Logo</div></div></header>
+<header id="bad-hidden" style="visibility:hidden"><div class="left">Logo</div></header>
+<div class="after"></div>
+<header id="bad-transparent" style="opacity:0"><div class="left">Logo</div></header>
+<div class="after"></div>
+<header id="bad-sr-only"><span class="sr"><b style="display:block;width:90px;height:20px">Site name</b></span></header>
+<header id="bad-clip-path"><span style="position:absolute;width:90px;height:20px;clip-path:inset(50%)">Site name</span></header>
+<header id="bad-drawer"><nav class="bar" style="top:0;transform:translateX(100%)">Drawer</nav></header>
+<div style="display:none"><header id="bad-ancestor"><nav class="bar" style="top:0">Navbar</nav></header></div>
+<script>document.querySelector('x-bar').attachShadow({ mode: 'open' }).innerHTML = '<nav style="position:fixed;top:100px;left:0;width:300px;height:40px">Navbar</nav>';</script>
+</body>
+</html>

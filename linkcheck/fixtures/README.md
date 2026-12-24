@@ -40,7 +40,14 @@ this directory with the port rewritten and asserts that `sitemap-urls.py` names 
 `HTTP 404 text/html (listed in …/sitemap_index_dangling.xml)` and still lists `clean.html`
 from the second (v1.30.3).
 
-## Two rules when editing these fixtures
+## `sitemap_index_unread.xml` — a page set nobody knows whole
+
+The clean pass's one page, plus `ok.html` listed as a child sitemap: it answers 200 `text/html`,
+so nothing says which pages it should have named. The crawl finds nothing broken and the verdict
+is `fault` all the same, so the issue is left alone. `scripts/selftest.py` (`pageset_checks`)
+grades it against `sitemap_index_clean.xml`, which lacks that child and nothing else.
+
+## Three rules when editing these fixtures
 
 1. **Never serve a WAF fingerprint** — `x-amzn-waf-action`, `cf-mitigated`, `cf-chl-bypass`
    or `x-cache: error from cloudfront`. Those route a URL to the REVIEW queue, which makes
@@ -50,3 +57,7 @@ from the second (v1.30.3).
    such headers, which is why this is safe today and fragile if you change it.
 2. **Keep it offline.** Every URL must be `127.0.0.1:8099`. One external link would make a
    CI gate depend on somebody else's uptime — the failure mode this whole action reports on.
+3. **Keep `sitemap-pages.xml` at two pages.** The broken pass saves its page count in the Actions
+   cache and the clean pass restores it. One page against a median of two is exactly the 0.5
+   floor; against three it is a collapsed crawl, and after three live runs in a week the clean
+   pass would stop closing the issue.

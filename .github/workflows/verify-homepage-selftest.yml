@@ -28,6 +28,8 @@ on:
   push:
     branches: [main]
     paths: ['verify-homepage/**', '.github/workflows/verify-homepage-selftest.yml']
+  pull_request:
+    paths: ['verify-homepage/**', '.github/workflows/verify-homepage-selftest.yml']
   workflow_dispatch:
     inputs:
       urls:
@@ -43,12 +45,19 @@ permissions:
   contents: read
 
 jobs:
+  # Both images: ubuntu-latest's own npm refused this action's lock ("Missing: fsevents@2.3.2 from lock
+  # file"), so a caller there failed before any page was checked, while this self-test stayed green.
   fixture-selftest:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
+        if: matrix.os == 'ubuntu-24.04'   # ubuntu-latest keeps the image's own Node and npm, as the action does
         with: { node-version: '22' }
       - name: Fixture self-test (offline, real Chromium)
         working-directory: verify-homepage
@@ -60,6 +69,7 @@ jobs:
   live-smoke:
     runs-on: ubuntu-24.04
     needs: fixture-selftest
+    if: github.event_name != 'pull_request'   # its target is a secret, which a fork's run has not
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v7
@@ -86,6 +96,7 @@ jobs:
 
   links-retired:
     runs-on: ubuntu-24.04
+    if: github.event_name != 'pull_request'   # as live-smoke
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7

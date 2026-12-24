@@ -15,6 +15,15 @@
 //   A /banner       a dialog-role banner over a page with no h1: clean in the main pass, as axe
 //                   passes page-has-heading-one unread behind it
 //   A /violation    an <img> with no alt: two errors (axe image-alt, HTML_CodeSniffer H37)
+//   A /gone, /broken  the clean page, answered with a 404 and a 500
+//   A /inject       a violation whose markup pa11y-ci wraps so that a log line starts with ::error::
+//   A /amp?a=1&b=2  a clean page whose address a sitemap must spell with &amp;
+//   A /sitemap-index.xml    an index of /sitemap.xml and /sitemap-forms.xml
+//   A /sitemap-forms.xml    /amp?a=1&b=2, and /banner-fixed in a CDATA section split over lines
+//   A /sitemap-moved.xml    302 to /sitemap.xml
+//   A /sitemap-partial.xml  an index of /sitemap.xml and a child that answers 404
+//   A /sitemap-plain.xml    /sitemap.xml as text/plain with no namespace, as a careless static host serves it
+//   A /sitemap-empty.xml    a urlset with no page; /sitemap-none.xml answers 404
 //
 // check: the verify-token went where a11y-audit says it goes and nowhere else. Every request that
 // carried an X-Verify-Source is on A, at one of the listed paths, and carries exactly the canary;
@@ -33,8 +42,20 @@ function serve(logFile, portsFile) {
   const ports = {};
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
   const page = (body, head = '') => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>a11y-audit fixture</title>${head}</head><body><main><h1>Fixture</h1>${body}</main></body></html>`;
+  const xmlns = 'xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"';
+  const index = (...urls) => ['application/xml', `<sitemapindex ${xmlns}>${urls.map((u) => `<sitemap><loc>${u}</loc></sitemap>`).join('')}</sitemapindex>`];
   const routes = {
     A: (A, B) => ({
+      '/sitemap-index.xml': index(`${A}/sitemap.xml`, `${A}/sitemap-forms.xml`),
+      '/sitemap-forms.xml': ['application/xml', `<urlset ${xmlns}><url><loc>${A}/amp?a=1&amp;b=2</loc></url><url><loc>\n  <![CDATA[${A}/banner-fixed]]>\n</loc></url></urlset>`],
+      '/sitemap-moved.xml': [302, `${A}/sitemap.xml`],
+      '/sitemap-partial.xml': index(`${A}/sitemap.xml`, `${A}/sitemap-none.xml`),
+      '/sitemap-plain.xml': ['text/plain', `<urlset><url><loc>${A}/page</loc></url></urlset>`],
+      '/sitemap-empty.xml': ['application/xml', `<urlset ${xmlns}></urlset>`],
+      '/gone': ['text/html', page('<p>Nothing is here.</p>'), 404],
+      '/broken': ['text/html', page('<p>Something broke.</p>'), 500],
+      '/inject': ['text/html', page(`<img src="/same.png" title="${'x'.repeat(60)} ::error::injected">`)],
+      '/amp?a=1&b=2': ['text/html', page('<p>Two parameters.</p>')],
       '/sitemap.xml': ['application/xml', `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>${A}/page</loc></url></urlset>`],
       '/page': ['text/html', page(
         `<p>A clean page.</p><img src="/same.png" alt="a pixel"><img src="${B}/cross.png" alt="another pixel">`
@@ -66,7 +87,7 @@ function serve(logFile, portsFile) {
     const r = routes[name](A, B)[req.url];
     if (!r) { res.writeHead(404, { 'content-type': 'text/plain' }); res.end('not found'); return; }
     if (r[0] === 302) { res.writeHead(302, { location: r[1] }); res.end(); return; }
-    res.writeHead(200, { 'content-type': r[0], 'cache-control': 'no-store', 'access-control-allow-origin': '*' });
+    res.writeHead(r[2] ?? 200, { 'content-type': r[0], 'cache-control': 'no-store', 'access-control-allow-origin': '*' });
     res.end(r[1]);
   };
   let listening = 0;

@@ -23,8 +23,8 @@ clean caller can ratchet individual checks up.
 
 | Tier | Behaviour | Checks |
 |---|---|---|
-| **T0 — CRITICAL** | blocks when `fail-on-critical: true` | `http-2xx` (endpoint resolves to 2xx — a WAF 403/429/5xx/timeout is downgraded to infra-WARN, not a block), `no-endpoints-tested` (v1.32.5: not one endpoint answered — each 401/403/408/425/429 or a 5xx, or its fetch failed — so no contract was checked; the line names each status, counted, and the verdict says the gate tested nothing. Until v1.32.5 that run printed "PASS — every consumed payload still satisfies its contract". Only **some** endpoints refused stays an infra-WARN each, and the PASS line then counts the ones that did not answer), `json-parse` (body is valid JSON), `required-present` (a declared `required` field is missing/null, **or** a `requiredNullable` field's key is absent), `required-type` (a declared required field changed JS type), `invariant-price` (a declared money field present but ≤ 0 / non-numeric), `invariant-vat` (inc-VAT < ex-VAT when both present), `invariant-currency` (a price present but no currency field), `invariant-slug` (a slug/permalink field present but empty), `invariant-encoding` (a string field carries a double-encoded entity, e.g. `&amp;amp;` / `&amp;#039;`) |
-| **T1 — promotable WARN** | reports; a caller may elevate to CRITICAL via `critical-checks` | `invariant-declared` (an invariant referenced a field absent from the payload), `optional-null` (a declared optional field came back null), `unexpected-field` (a top-level field appeared that the contract didn't declare), `array-empty` (an endpoint declared `nonEmpty` returned `[]`) |
+| **T0 — CRITICAL** | blocks when `fail-on-critical: true` | `http-2xx` (endpoint resolves to 2xx — a WAF 403/429/5xx/timeout is downgraded to infra-WARN, not a block; a redirect loop, more than 5 redirects or a redirect to no http(s) URL is a non-2xx, not a network fault), `no-endpoints-tested` (v1.32.5: not one endpoint answered — each 401/403/408/425/429 or a 5xx, or its fetch failed — so no contract was checked; the line names each status, counted, and the verdict says the gate tested nothing. Until v1.32.5 that run printed "PASS — every consumed payload still satisfies its contract". Only **some** endpoints refused stays an infra-WARN each, and the PASS line then counts the ones that did not answer), `json-parse` (body is valid JSON), `required-present` (a declared `required` field is missing/null, **or** a `requiredNullable` field's key is absent), `required-type` (a declared required field changed JS type), `invariant-price` (a declared money field, or a price key under `price>0`, present but ≤ 0 / non-numeric), `invariant-vat` (inc-VAT < ex-VAT when both present), `invariant-currency` (a price present but no currency field), `invariant-slug` (a slug/permalink field present but empty), `invariant-encoding` (a string field carries a double-encoded entity, e.g. `&amp;amp;` / `&amp;#039;`) |
+| **T1 — promotable WARN** | reports; a caller may elevate to CRITICAL via `critical-checks` | `invariant-declared` (an invariant referenced a field absent from the payload, or `price>0` found no price key), `optional-null` (a declared optional field came back null), `unexpected-field` (a top-level field appeared that the contract didn't declare), `array-empty` (an endpoint declared `nonEmpty` returned `[]`) |
 
 The number↔string flip is treated as a **serialization convention, not a break — only on money
 fields** (WC ships prices as numeric strings: `"14.00"` vs `14`). An `id` declared `number` that
@@ -75,10 +75,10 @@ Or, for a quick transport+encoding floor without a manifest, pass an inline `end
 
 | Input | Default | Notes |
 |---|---|---|
-| `endpoints` / `manifest` | `''` | JSON name→URL map (transport+encoding floors only) **and/or** a path to a committed contract file (full validation). At least one required. |
-| `fail-on-critical` | `false` | `true` = BLOCK on any CRITICAL (missing/retyped required field, money/encoding invariant, or a promoted check). |
-| `max-endpoints` | `25` | Cap; deduped by URL, sampled from the front of the list. |
-| `verify-token` | `''` | Sent as `X-Verify-Source` (+ a benign `_lscache_vary` cookie) **only to the configured endpoint hosts** — clears a Cloudflare/LiteSpeed bot-challenge. Re-scoped per redirect hop so it never rides a cross-host redirect. |
+| `endpoints` / `manifest` | `''` | JSON name→URL map (transport+encoding floors only) **and/or** a path to a committed contract file (full validation). Neither set: nothing is checked, and a `::warning` says so. |
+| `fail-on-critical` | `false` | `true` = BLOCK on any CRITICAL (missing/retyped required field, money/encoding invariant, or a promoted check). `true`/`false` in any case; any other value (`yes`, `1`) stays report-only and is named in the report as a ⚠️. |
+| `max-endpoints` | `25` | Cap on distinct URLs, taken from the front of the list. Every distinct contract on a URL runs (an `endpoints` entry never replaces the manifest's), on one fetch of it. |
+| `verify-token` | `''` | Sent as `X-Verify-Source` (+ a benign `_lscache_vary` cookie) **only to the configured endpoint hosts** — clears a Cloudflare/LiteSpeed bot-challenge. Re-scoped per redirect hop so it never rides a cross-host redirect, nor a cleartext `http:` hop unless your own URL for that host is `http:`. |
 | `critical-checks` | `''` | Comma/space list of **T1** check IDs to elevate to CRITICAL for **this** caller. Unknown/advisory IDs are reported and ignored. Empty = never newly-blocked. |
 
 ## The manifest
@@ -114,14 +114,21 @@ an array of endpoint contracts:
 | `required` | Fields that MUST be present and non-null — missing/null ⇒ `required-present` CRITICAL. Dotted/bracketed paths supported (`a.b`, `images[0].src`). |
 | `requiredNullable` | Fields whose KEY must always be present, but for which `null` is a legitimate value — an absent key ⇒ `required-present` CRITICAL, a null is silent. Non-null values are still type-checked via `types`. See [Which presence tier?](#which-presence-tier) below. |
 | `types` | `path → JS type` (`string`/`number`/`boolean`/`object`/`array`). A wrong type ⇒ `required-type` CRITICAL (money fields exempt the number↔string flip). |
-| `money` | Fields that must be a number `> 0` (and trigger the currency-present check). Omit to auto-detect price-shaped keys for the encoding/ordering floors only. |
+| `money` | Fields that must be a number `> 0` (and trigger the currency-present check). Omit it and `price>0` still floors the obvious price keys (see `invariants`). |
 | `slug` | Slug/permalink fields that must be a non-empty string. Auto-detected from `*slug*`/`permalink` keys if omitted. |
-| `invariants` | Declarative checks: `price>0`, `currency` (or `currency:<field>`), `incVat>=exVat:<incField>,<exField>`. The inc/ex pair auto-detects WC's `price_including_tax`/`price_excluding_tax` if not pinned. |
+| `invariants` | Declarative checks: `price>0`, `currency` (or `currency:<field>`), `incVat>=exVat:<incField>,<exField>`, `slug`. Without `money`, `price>0` floors the payload's own `price` and `regular_price` (and their `_including_tax`-style twins); `sale_price`, `total_sales` and the like may be 0, and a payload with no such key is an `invariant-declared` WARN. An unpinned inc/ex pair is found by name: one stem under both suffixes (`price_including_tax`/`price_excluding_tax`, `total_inc`/`total_ex`, `price_gross`/`price_net`). |
 | `optional` | Fields tolerated absent; a present-but-null value ⇒ `optional-null` WARN. |
 | `nonEmpty` | The endpoint must return a non-empty collection; `[]`/`{}` ⇒ `array-empty` WARN. |
 | `expectFields` + `allowExtra` | When `expectFields` is set and `allowExtra` is not `true`, a top-level field outside the union of declared keys ⇒ `unexpected-field` WARN (backend added a field). |
 
 A runnable example lives at [`example-manifest.json`](example-manifest.json).
+
+**A mistake in the manifest is a CRITICAL `config-error`, not a check that quietly never runs.** The run
+stops before any fetch and names each one, with the entry it sits in: a key the table above does not list
+(`require`, `mony`), an entry with no `url` (`uri`), a `url` that is not http(s), a string where a list
+belongs, a type name outside the five, an invariant outside the spellings above, a flag that is not
+`true`/`false`. The `endpoints` input's URLs are held to the same rule. Keys that start with `_`, and
+`$schema`, are yours. An unknown key beside `endpoints` at the top level turns no check off, so it is a ⚠️.
 
 ### Which presence tier?
 
@@ -187,7 +194,7 @@ Since **v1.18.0** the report is in three places, so "why did it block?" never ne
   report-only run (`fail-on-critical: false`) annotates at `::warning` instead. GitHub keeps 10 per
   step; past that, one log line counts the rest (the report lists every finding either way). A WARN
   or INFO finding is never annotated. The three CRITICALs that are not about one endpoint annotate as
-  `config-error` (at the manifest, or the endpoints input, that failed to load),
+  `config-error` (at the manifest or the endpoints input, and the entry, that failed to load or validate),
   `no-endpoints-resolved` and `no-endpoints-tested` (since v1.32.5).
 - **Step summary** — unchanged: the same report, rendered.
 
@@ -229,10 +236,20 @@ that did not answer; a 403 beside a missing route blocks on the route's `http-2x
 `check.mjs` six of them go red (it printed the full PASS line, exit 0); mutants that fire on a partial
 failure, always fire, or keep the old PASS line each turn it red.
 
+**Transport and inputs.** A redirect loop beside a healthy endpoint blocks on `http-2xx`; an endless
+body is cut off at the cap; `True`/`TRUE` enforce and `yes` is named; one port answering TLS and
+plaintext shows the token on the https hop and never on the http one it redirects to.
+
+**The manifest.** Each mistake above beside a healthy endpoint is a config error (every one passed
+before); every documented key, `_comment`-style keys and `example-manifest.json` validate; three
+contracts on one URL all run on one fetch.
+
 ## Implementation
 
 `scripts/checks.mjs` — pure, network-free validation engine, plus the report's `safe()` and the
 annotation encoding (all unit-tested by `selftest.mjs`).
+`scripts/net.mjs` — input parsing, the token's scope, redirect following and the 50 MiB body cap; the
+same file, byte for byte, in `form-protection` and `seo-aeo`.
 `scripts/check.mjs` — CLI: builds the endpoint list (inline map + manifest file), fetches each as
 raw JSON with one transient-retry + manual redirect re-scoping of the token, runs the engine, renders
 a per-endpoint report to `GITHUB_STEP_SUMMARY` and the job log, annotates each CRITICAL, and exits

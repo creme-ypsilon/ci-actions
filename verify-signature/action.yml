@@ -12,8 +12,21 @@ inputs:
       One `<principal> namespaces="git" ssh-ed25519 <key>` line per key, written
       INLINE in the caller's workflow: the point of the gate is that changing
       this list takes the workflow scope. Never pass a repository variable, a
-      secret or a file's contents here.
+      secret or a file's contents here. A retired key is REMOVED, never given a
+      `valid-before`: git holds that date against the commit's own committer date,
+      which whoever signs the commit writes.
     required: true
+  deployed-sha:
+    description: >-
+      The full id of the commit production serves now. The tip must contain it: a
+      tip that does not is refused with exit 1; an id the checkout lacks (it needs
+      `fetch-depth: 0`), or a value that is no full commit id, with exit 2. Empty
+      checks nothing, and then a refused force-push still deploys: it stays on the
+      branch, and `github.event.forced` is empty on the next dispatch or schedule.
+      So the step that reads the id must fail when it cannot, or pass a word such
+      as `unknown`, never an empty string.
+    required: false
+    default: ''
 
 runs:
   using: composite
@@ -27,4 +40,5 @@ runs:
         # Not spelled GITHUB_*: the runner exports no such variable, and a composite step's env must
         # never shadow one that it does (.claude/rules/action-yml-conventions.md).
         EVENT_FORCED: ${{ github.event.forced }}
+        DEPLOYED_SHA: ${{ inputs.deployed-sha }}
       run: bash "${{ github.action_path }}/scripts/verify.sh"

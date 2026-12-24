@@ -7,7 +7,9 @@
 //      asserted. This pins the whole probe path, not just the analyzers.
 // Run locally or in CI (`node scripts/selftest.mjs`); exits non-zero on any regression.
 import { createServer } from 'node:http';
-import { spawn } from 'node:child_process';
+import { createServer as createTlsServer } from 'node:https';
+import { createServer as createTcpServer } from 'node:net';
+import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -191,6 +193,35 @@ check('200 {ok:false} but expect mismatch → CRITICAL', J(200, '{"ok":false,"er
 check('302 redirect → WARN inconclusive (PRG ambiguity)', J(302, '').sev === SEV.WARN && J(302, '').id === 'probe-inconclusive');
 check('500 → WARN inconclusive', J(500, 'oops').sev === SEV.WARN);
 
+{
+  // The signature past the old 2048-character cut, in a JSON body the cut made unparseable.
+  const long = JSON.stringify({ ok: false, trace: 'x'.repeat(5000), error: 'turnstile_failed' });
+  check('200 {ok:false}, signature past 2 KB → OK (was "ACCEPTED": the cut broke the JSON)', J(200, long, 'turnstile_failed').sev === SEV.OK, J(200, long, 'turnstile_failed').msg);
+  check('403 with the signature past 2 KB → OK (was "WITHOUT the signature")', J(403, `<html>${' '.repeat(5000)}turnstile_failed`, 'turnstile_failed').sev === SEV.OK);
+  const cf7 = (status, expect) => J(200, JSON.stringify({ status, message: 'There was an error', posted_data_hash: '' }), expect);
+  check('200 {status:"spam"} + expect=spam → OK (Contact Form 7 refuses with a 200)', cf7('spam', 'spam').sev === SEV.OK && cf7('spam', 'spam').msg.includes('status:spam'), cf7('spam', 'spam').msg);
+  check('200 {status:"validation_failed"} + expect=spam → CRITICAL, naming the missing signature', cf7('validation_failed', 'spam').sev === SEV.CRIT && cf7('validation_failed', 'spam').msg.includes('WITHOUT the bot-gate signature'), cf7('validation_failed', 'spam').msg);
+  check('…{status:"mail_sent"} carrying the word, and {status:"spam"} with no expect → still ACCEPTED', J(200, '{"status":"mail_sent","message":"no spam"}', 'spam').msg.includes('ACCEPTED') && cf7('spam', '').msg.includes('ACCEPTED'));
+}
+
+console.log('\n# json mode on a static widget, and form-endpoints mistakes');
+{
+  const widget = `<form id="c"><div class="cf-turnstile" data-sitekey="${REAL_KEY}"></div></form>`;
+  const junk = (line) => buildProbeBody(A(widget, { map: parseEndpointMap(line) }).surfaces[0], 'junk-token').body;
+  const both = JSON.parse(junk('#c => /api/c mode=json'));
+  check('mode=json with a static widget: the junk token goes as turnstileToken and as the widget\'s own field', Object.keys(both).join() === 'turnstileToken,cf-turnstile-response' && both.turnstileToken === both['cf-turnstile-response'], JSON.stringify(both));
+  const hand = buildProbeBody(A('<form id="c" data-sitekey="x"><script src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script></form>', { map: parseEndpointMap('#c => /api/c mode=json') }).surfaces[0], 'junk-token').body;
+  check('…and as turnstileToken alone where the page shows no widget', Object.keys(JSON.parse(hand)).join() === 'turnstileToken', hand);
+  check('…a token= still wins, and form mode keeps the widget field', Object.keys(JSON.parse(junk('#c => /api/c mode=json token=t'))).join() === 't' && junk('#c => /api/c').startsWith('cf-turnstile-response='));
+  const faults = (line) => (parseEndpointMap(line)[0].faults || []).map((x) => `${x.sev}: ${x.msg}`).join(' | ');
+  for (const [line, sev, word] of [
+    ['#c => /api/c expext=turnstile_failed', 'critical', 'unknown option "expext"'], ['#c => /api/c Mode=json', 'critical', 'unknown option "Mode"'],
+    ['form[ => /api/c', 'critical', 'not a CSS selector'], ['#c:nope => /api/c', 'critical', 'not a CSS selector'],
+    ['#c => /api/c mode=JSON', 'warn', 'mode "JSON" is not json or form'], ['#c => /api/c expect=captcha failed', 'warn', '"failed" is not an option=value pair'],
+  ]) check(`form-endpoints fault: ${line}`, faults(line).startsWith(`${sev}: `) && faults(line).includes(word), faults(line));
+  check('every documented option is clean', faults('[data-x-form="a"] .w, #c > div:not(.y) => https://e.test/api mode=form token=t expect=a=b fields=k:v,k2:v2') === '');
+}
+
 console.log('\n# report + annotation encoding (pure)');
 {
   check('safe() strips CR/LF and markdown-structural chars, caps length', safe('a\r\n`|<b>[c]', 5) === 'a bc' && safe('x'.repeat(500)).length === 300, JSON.stringify(safe('a\r\n`|<b>[c]', 5)));
@@ -302,6 +333,13 @@ console.log("\n# the step summary's cut (pure)");
   check('…no row to cut: an over-cap report goes whole, with no note', fitReport(noRows, RUN, 100) === `${noRows.join('\n')}\n`);
 }
 
+console.log('\n# net.mjs and sitemap.mjs are one file each, restated');
+for (const [file, other] of [['net.mjs', 'contract-check'], ['net.mjs', 'seo-aeo'], ['sitemap.mjs', 'seo-aeo']]) {
+  const read = (p) => { try { return fs.readFileSync(fileURLToPath(new URL(p, import.meta.url)), 'utf8'); } catch { return null; } };
+  const theirs = read(`../../${other}/scripts/${file}`);
+  check(`${file} is byte for byte ${other}'s`, theirs !== null && theirs === read(`./${file}`));
+}
+
 // ---------------------------------------------------------------------------
 console.log('\n# e2e — local http server + the real CLI');
 
@@ -321,8 +359,30 @@ const PAGES = {
 };
 // Pages the origin refuses: a WAF/auth challenge, a rate limit, a 5xx (any other path is a 404).
 const REFUSED = { '/refused-403/': 403, '/refused-403-again/': 403, '/refused-429/': 429, '/refused-503/': 503 };
-const ORIGINS_SEEN = [];
+// The form moved: /moved → /moved/, whose action is relative to the new URL.
+const MOVED = `<html><body><form id="moved" action="submit.php" method="post"><div class="cf-turnstile" data-sitekey="${REAL_KEY}"></div></form></body></html>`;
+// An index of seven children: a page whose URL needs its entity decoded, then one of each way to yield none.
+const smap = (tag, locs) => `<?xml version="1.0"?><${tag}>${locs.map((l) => `<x><loc>${l}</loc></x>`).join('')}</${tag}>`;
+const SITEMAPS = {
+  '/sm-index.xml': () => smap('sitemapindex', ['ok', 'gone', 'html', 'nested', 'empty', 'sixth', 'seventh'].map((n) => `${BASE}/sm-${n}.xml`)),
+  '/sm-ok.xml': () => smap('urlset', [`${BASE}/page-query.html?a=1&amp;b=2`, `<![CDATA[${BASE}/page-good.html]]>`]),
+  '/sm-html.xml': () => '<html><body>maintenance</body></html>',
+  '/sm-nested.xml': () => smap('sitemapindex', [`${BASE}/sm-ok.xml`]),
+  '/sm-empty.xml': () => smap('urlset', []),
+};
+const ORIGINS_SEEN = [], POSTS = [];
 const server = createServer((req, res) => {
+  if (req.method === 'POST') POSTS.push(`${req.headers.host.split(':')[0]}${req.url} ${req.headers.origin}`);
+  if (SITEMAPS[req.url]) { res.writeHead(200, { 'content-type': 'application/xml' }); res.end(SITEMAPS[req.url]()); return; }
+  if (req.url === '/page-query.html?a=1&b=2') { res.writeHead(200, { 'content-type': 'text/html' }); res.end(PAGES['/page-testkey.html']); return; }
+  if (req.url === '/moved') { res.writeHead(301, { location: '/moved/' }); res.end(); return; }
+  if (req.url === '/moved/') { res.writeHead(200, { 'content-type': 'text/html' }); res.end(MOVED); return; }
+  if (req.url === '/moved/submit.php') { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"ok":true}'); return; }
+  if (req.url === '/to-localhost') { res.writeHead(301, { location: `http://localhost:${PORT}/page-good.html` }); res.end(); return; }
+  // A bot challenge that redirects to its own URL: one lets the caller in once its cookie returns, one never does.
+  if (req.url === '/challenge') { if (/pass=1/.test(req.headers.cookie || '')) { res.writeHead(200, { 'content-type': 'text/html' }); res.end(PAGES['/page-good.html']); return; } res.writeHead(307, { location: '/challenge', 'set-cookie': 'pass=1; Path=/' }); res.end(); return; }
+  if (req.url === '/never') { res.writeHead(307, { location: '/never', 'set-cookie': `turn=${Date.now()}; Path=/` }); res.end(); return; }
+  if (req.url === '/loop') { res.writeHead(301, { location: '/loop' }); res.end(); return; }
   if (req.method === 'GET' && PAGES[req.url]) { res.writeHead(200, { 'content-type': 'text/html' }); res.end(PAGES[req.url]); return; }
   if (req.method === 'GET' && REFUSED[req.url]) { res.writeHead(REFUSED[req.url], { 'content-type': 'text/html' }); res.end('<html><body>refused</body></html>'); return; }
   if (req.method === 'POST' && req.url === '/api/reject') { res.writeHead(403, { 'content-type': 'application/json' }); res.end('{"ok":false,"error":"turnstile_failed"}'); return; }
@@ -468,6 +528,76 @@ function runCli(extraEnv, script = fileURLToPath(new URL('./check.mjs', import.m
 }
 
 // ---------------------------------------------------------------------------
+console.log('\n# a sitemap that loses pages, a map entry that probes nothing');
+{
+  const why = (r) => `exit ${r.code} ${JSON.stringify(r.summary.slice(0, 1500))}`;
+  const index = await runCli({ SITEMAP_URL: `${BASE}/sm-index.xml`, SUBMIT_PROBE: 'false', FAIL_ON_CRITICAL: 'true' });
+  check('an XML entity in <loc> is decoded: the page behind ?a=1&amp;b=2 is graded', index.code === 1 && index.summary.includes('is a KNOWN TEST/PLACEHOLDER key') && index.summary.includes('pages checked: 2'), why(index));
+  const rows = [['gone', 'HTTP 404'], ['html', 'not a sitemap'], ['nested', 'an index inside an index, not followed'], ['sixth', 'not read: past the first 5 children of the index'], ['seventh', 'not read: past the first 5 children of the index']]
+    .map(([n, reason]) => `- ⚠️ ${BASE}/sm-${n}.xml — ${reason}; its pages were not checked`);
+  check('each failed or skipped child is a ⚠️ naming it and why, an empty one is not', index.summary.includes(`\n### Sitemap\n${rows.join('\n')}\n\n### Pages\n`) && index.summary.includes('**critical: 1 · warnings: 5 ·'), why(index));
+  const dead = await runCli({ SITEMAP_URL: `${BASE}/sm-gone.xml`, URLS: `${BASE}/page-good.html`, GITHUB_ACTIONS: 'true', FAIL_ON_CRITICAL: 'true' });
+  check('a dead sitemap-url beside explicit urls is CRITICAL no-urls-resolved, and the urls are still checked', dead.code === 1 && dead.summary.includes(`- ❌ **no URLs resolved** — \`sitemap-url\` ${BASE}/sm-gone.xml yielded no page (HTTP 404); only \`urls\` was checked`) && dead.summary.includes('hard reject (HTTP 403)')
+    && dead.stdout.includes(`::error title=form-protection no-urls-resolved::no-urls-resolved at ${BASE}/sm-gone.xml`), why(dead));
+  const unread = await runCli({ SITEMAP_URL: `${BASE}/refused-503/`, URLS: `${BASE}/page-good.html`, GITHUB_ACTIONS: 'true', FAIL_ON_CRITICAL: 'true' });
+  check('one that answers 503 is a WARN beside them: nobody read it', unread.code === 0 && unread.summary.includes(`- ⚠️ **sitemap not read** — \`sitemap-url\` ${BASE}/refused-503/ yielded no page (HTTP 503); only \`urls\` was checked`)
+    && unread.summary.includes('hard reject (HTTP 403)') && !unread.stdout.includes('::error'), why(unread));
+  const report = await runCli({ SITEMAP_URL: `${BASE}/sm-gone.xml`, URLS: `${BASE}/page-good.html`, FAIL_ON_CRITICAL: 'false' });
+  check('…and report mode still exits 0', report.code === 0 && report.summary.includes('**critical: 1 ·'), why(report));
+
+  const map = (m, extra = {}) => runCli({ URLS: `${BASE}/page-good.html`, FORM_ENDPOINTS: m, FAIL_ON_CRITICAL: 'true', ...extra });
+  const typo = await map('.cf-turnstile => /api/reject expext=turnstile_failed', { GITHUB_ACTIONS: 'true' });
+  check('expext= BLOCKS as config-error, and the endpoint is still probed', typo.code === 1 && typo.summary.includes('- ❌ **config error** — form-endpoints entry ".cf-turnstile = /api/reject": unknown option "expext"') && typo.summary.includes('hard reject (HTTP 403)')
+    && typo.stdout.includes('::error title=form-protection config-error::config-error at form-endpoints entry'), why(typo));
+  const drift = await map('#gone-form => /api/reject\n.cf-turnstile => /api/reject');
+  check('an entry that matched no form on any page is one ⚠️ naming it, the matched one silent', drift.code === 0 && drift.summary.includes('- ⚠️ `endpoint-unmatched` — form-endpoints entry "#gone-form = /api/reject" matched no form') && drift.summary.includes('**critical: 0 · warnings: 1 ·'), why(drift));
+  const broken = await map('form[ => /api/reject');
+  check('a selector that does not parse is its one CRITICAL, not an unmatched ⚠️ too', broken.code === 1 && broken.summary.includes('not a CSS selector') && broken.summary.includes('**critical: 1 · warnings: 0 ·'), why(broken));
+}
+
+// ---------------------------------------------------------------------------
+console.log('\n# the redirected page, the token over cleartext, the inputs');
+{
+  const why = (r) => `exit ${r.code} ${JSON.stringify(r.summary.slice(0, 900))}`;
+  POSTS.length = 0;
+  const moved = await runCli({ URLS: `${BASE}/moved`, FAIL_ON_CRITICAL: 'true' });
+  check('a relative action resolves against the URL the page landed on: the skip-verify behind it BLOCKS', moved.code === 1 && moved.summary.includes(`${BASE}/moved/submit.php (tokenless POST) — endpoint ACCEPTED`), why(moved));
+  await runCli({ URLS: `${BASE}/to-localhost`, FAIL_ON_CRITICAL: 'true' });
+  check('…and the POST and its Origin go to the host the page landed on', POSTS.slice(2).join() === Array(2).fill(`localhost/api/reject http://localhost:${PORT}`).join(), JSON.stringify(POSTS));
+  const loop = await runCli({ URLS: `${BASE}/loop ${BASE}/page-good.html`, FAIL_ON_CRITICAL: 'true' });
+  check('a redirect loop is that page\'s answer, not an infra issue', loop.code === 0 && loop.summary.includes(`⚠️ ${BASE}/loop — HTTP 301 (a redirect loop) — nothing to check here; fix the wired URL`), why(loop));
+
+  for (const v of ['True', 'TRUE']) { const r = await runCli({ URLS: `${BASE}/page-testkey.html`, SUBMIT_PROBE: 'False', FAIL_ON_CRITICAL: v }); check(`fail-on-critical: ${v} enforces, submit-probe: False is off, both silently`, r.code === 1 && r.summary.includes('submit probe: **off**') && !r.summary.includes('⚠️ input'), why(r)); }
+  const noted = await runCli({ URLS: `# the forms ${BASE}/page-testkey.html\r\n${BASE}/page-good.html   # contact\n\t# ${BASE}/loop`, SITEMAP_URL: `${BASE}/sm-index.xml`, MAX_URLS: '1', SUBMIT_PROBE: 'false', FAIL_ON_CRITICAL: 'true' });
+  check('a `# note` in urls is no page, and the page named comes before the sitemap\'s under max-urls', noted.code === 0 && noted.summary.includes('pages checked: 1 ') && noted.summary.includes('/page-good.html') && !/Invalid URL|page-testkey|\/loop/.test(noted.summary), why(noted));
+  const bad = await runCli({ URLS: `${BASE}/page-good.html ${BASE}/page-testkey.html`, SUBMIT_PROBE: 'false', FAIL_ON_CRITICAL: 'yes', MAX_URLS: '-3' });
+  check('fail-on-critical: yes and max-urls: -3 are named and take their defaults (-3 checked one page)', bad.code === 0 && bad.summary.includes('⚠️ input `fail-on-critical` is "yes" (want true or false) — using false') && bad.summary.includes('⚠️ input `max-urls` is "-3"') && bad.summary.includes('pages checked: 2') && bad.summary.includes('**critical: 1 · warnings: 2 ·'), why(bad));
+
+  // One port that speaks TLS and plaintext, as 443 and 80 do for one host; the certificate is made here.
+  // The https page redirects down to http, and its form posts there too.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'form-prot-tls-')), key = path.join(dir, 'k.pem'), cert = path.join(dir, 'c.pem');
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', cert, '-days', '2', '-subj', '/CN=localhost'], { stdio: 'ignore' });
+  const seen = [];
+  const answer = (scheme) => (req, res) => {
+    seen.push(`${scheme} ${req.method} ${req.url} ${req.headers['x-verify-source'] || '-'}`);
+    if (req.url === '/down') { res.writeHead(301, { location: `http://${req.headers.host}/form` }); return res.end(); }
+    if (req.method === 'POST') { res.writeHead(403); return res.end('no'); }
+    res.writeHead(200, { 'content-type': 'text/html' }); return res.end(PAGES['/page-good.html']);
+  };
+  const tls = createTlsServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, answer('https')), clear = createServer(answer('http'));
+  const front = createTcpServer((sock) => sock.once('data', (d) => { sock.pause(); (d[0] === 22 ? tls : clear).emit('connection', sock); sock.unshift(d); process.nextTick(() => sock.resume()); }).on('error', () => {}));
+  await new Promise((r) => front.listen(0, 'localhost', r));
+  const HOST = `localhost:${front.address().port}`;
+  await runCli({ URLS: `https://${HOST}/down`, VERIFY_TOKEN: 'e2e-token', NODE_TLS_REJECT_UNAUTHORIZED: '0' });
+  check('https wired: the token rides https, never the http page or the http POST', seen.join() === ['https GET /down e2e-token', 'http GET /form -', 'http POST /api/reject -', 'http POST /api/reject -'].join(), JSON.stringify(seen));
+  seen.length = 0;
+  await runCli({ URLS: `http://${HOST}/form`, VERIFY_TOKEN: 'e2e-token' });
+  check('http wired by the caller: the token goes, as before', seen.length === 3 && seen.every((l) => l.startsWith('http ') && l.endsWith(' e2e-token')), JSON.stringify(seen));
+  front.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
+// ---------------------------------------------------------------------------
 console.log('\n# pages that did not load (v1.32.5): every one → CRITICAL no-pages-tested; some → a WARN each; none → PASS');
 {
   // Until v1.32.5 a run whose every page was refused or unreachable graded no sitekey and probed no
@@ -490,6 +620,10 @@ console.log('\n# pages that did not load (v1.32.5): every one → CRITICAL no-pa
   const allReport = await runCli({ URLS: ALL, GITHUB_ACTIONS: 'true', FAIL_ON_CRITICAL: 'false' });
   check('…report-only: exit 0, would BLOCK, annotated as ::warning', allReport.code === 0 && allReport.summary.includes('report-only — 1 critical check(s) would BLOCK')
     && JSON.stringify(commands(allReport.stdout)) === JSON.stringify(['::warning title=form-protection no-pages-tested::no-pages-tested']), why(allReport));
+  const wall = await runCli({ URLS: `${BASE}/challenge ${BASE}/never`, FAIL_ON_CRITICAL: 'true' });
+  check('a challenge its cookie opens is graded; one no cookie opens is a ⚠️ and no verdict', wall.code === 0 && wall.summary.includes('hard reject (HTTP 403)') && wall.summary.includes('**critical: 0 · warnings: 1 ·') && wall.summary.includes('sets a new cookie at every turn'), why(wall));
+  const secret = await runCli({ URLS: `${BASE}/page-good.html`, VERIFY_TOKEN: 'sek-1\nret-2', FAIL_ON_CRITICAL: 'true' });
+  check('verify-token with a line break in it: named, never printed, and the page is graded without it', secret.code === 0 && secret.summary.includes('- ⚠️ input `verify-token` is "(not shown)"') && secret.summary.includes('hard reject (HTTP 403)') && !/sek-1|ret-2/.test(secret.stdout + secret.stderr + secret.summary), why(secret));
   const some = await runCli({ URLS: `${BASE}/refused-403/ ${BASE}/page-good.html ${DEAD}/contact/`, FAIL_ON_CRITICAL: 'true' });
   check('some pages refused or unreachable, enforcing: PASS (exit 0), a ⚠️ each, no no-pages-tested', some.code === 0 && some.summary.includes('PASS — no critical issues')
     && some.summary.includes('**critical: 0 · warnings: 2 · info: 0**') && !some.summary.includes('no pages tested'), why(some));
@@ -555,7 +689,9 @@ console.log('\n# the job log carries the report; CRITICALs annotate');
   // (E) The early exits run before check.mjs's first await, i.e. while the module is still
   // evaluating, so anything they touch must already be initialized (no TDZ crash).
   const e = await runCli({});
-  check('no input: skipped, exit 0, printed once, no crash', e.code === 0 && once(e) && e.stdout.includes('nothing to check (skipped)'), why(e));
+  check('no input: skipped, exit 0, printed once, no crash', e.code === 0 && once(e) && e.stdout.includes('- ⚠️ no `urls`/`sitemap-url` configured — nothing to check (skipped)'), why(e));
+  const eg = await runCli({ GITHUB_ACTIONS: 'true', FAIL_ON_CRITICAL: 'true' });
+  check('…on Actions, a ::warning says so, after the report', eg.code === 0 && eg.stdout.endsWith('::warning title=form-protection::neither urls nor sitemap-url is set, so nothing was checked\n') && once(eg), why(eg));
   const f = await runCli({ URLS: ' ', GITHUB_ACTIONS: 'true', FAIL_ON_CRITICAL: 'true' });
   check('input resolving to no URL: BLOCKED (exit 1), printed once, no crash', f.code === 1 && once(f) && f.stdout.includes('BLOCKED — gate checked nothing.'), why(f));
   check('…annotated as the one CRITICAL it counts', JSON.stringify(commands(f.stdout)) === JSON.stringify(['::error title=form-protection no-urls-resolved::no-urls-resolved']), JSON.stringify(commands(f.stdout)));
@@ -668,7 +804,7 @@ console.log('\n# the job log carries the report; CRITICALs annotate');
       const CUT = 'export function fitReport(lines, runUrl, cap = SUMMARY_CAP) {';
       check('fault-injection anchor still present in checks.mjs', source.includes(CUT));
       fs.writeFileSync(path.join(faulty, 'checks.mjs'), source.replace(CUT, `${CUT} throw new Error('injected cut fault');`));
-      fs.copyFileSync(path.join(HERE, 'check.mjs'), path.join(faulty, 'check.mjs'));
+      for (const f of fs.readdirSync(HERE).filter((n) => !['checks.mjs', 'selftest.mjs'].includes(n))) fs.copyFileSync(path.join(HERE, f), path.join(faulty, f));
       fs.symlinkSync(path.join(HERE, '..', 'node_modules'), path.join(faulty, 'node_modules'));
       const FAULT = "form-protection: the report is over the step summary's limit and could not be cut, so the summary does not carry it; the job log above holds every row (injected cut fault)";
       const sunk = await runCli(pages(N), path.join(faulty, 'check.mjs'));

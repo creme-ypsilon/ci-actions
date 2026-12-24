@@ -36,7 +36,7 @@ rules:
       - pattern: 'uses: $USES'
       - metavariable-regex:
           metavariable: $USES
-          regex: '^(?!\./)(?!actions/)(?!github/)[A-Za-z0-9._-]+/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*@(?![0-9a-f]{40}\b)'
+          regex: '^["\x27]?(?!\./)(?!actions/)(?!github/)[A-Za-z0-9._-]+/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*@(?![0-9a-f]{40}\b)'
 
   # ---- CWE-94: an attacker-controllable github context value interpolated into a run: shell block ----
   # github.event.* (titles, bodies, refs, names, comments), github.head_ref (the PR branch name, as a
@@ -48,8 +48,8 @@ rules:
     languages: [yaml]
     severity: WARNING
     message: >-
-      Attacker-controllable github context (issue/PR title/body, head ref, comment, a
-      workflow_dispatch input, a repository_dispatch client_payload field) is interpolated
+      Attacker-controllable text (issue/PR title/body, head ref, comment, a workflow_dispatch
+      or workflow_call input, a repository_dispatch client_payload field) is interpolated
       directly into a run: shell block — CI script injection (CWE-94). Pass it through an
       env: var and reference "$VAR" instead.
     metadata: { checkId: gha-script-injection, cwe: "CWE-94", tier: T1 }
@@ -57,7 +57,7 @@ rules:
       - pattern: 'run: $CMD'
       - metavariable-regex:
           metavariable: $CMD
-          regex: '(?s).*\$\{\{\s*github\.(head_ref\b|event\.(inputs\.|client_payload\.|[a-zA-Z0-9_.]*(title|body|ref|name|label|email|message|head)))'
+          regex: '(?s).*\$\{\{(?:[^}]|\}(?!\}))*\b(?:inputs\.|github\.(head_ref\b|event\.(inputs\.|client_payload\.|[a-zA-Z0-9_.\[\]*]*(title|body|ref|name|label|email|message|head))))'
 
   # ---- CWE-829: the pull_request_target trigger (runs with write token + secrets) ----
   - id: gha-pull-request-target

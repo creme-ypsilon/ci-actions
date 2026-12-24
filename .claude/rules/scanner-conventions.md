@@ -55,16 +55,17 @@ and `capSummary()` (step summary at 900,000 since v1.29.6), and `fitReport()` in
 `test-suite/scripts/detect.mjs` (step summary at 900,000 since v1.29.9: the `isolate-files` table
 has a row per test file that fails alone, ≤99 files on any caller today, unbounded by its code).
 The other six are bounded by construction and stay uncapped (the latest run on each of the 13
-callers, 2026-10-12): `a11y-audit` a fixed ~6 lines (pa11y-ci's per-URL output goes to the log
-only), `pull-tier` one line, `latin-urls` at most 20 rows and a `…and N more` row × 3 audits,
-`security-baseline` at most 13 rows per check id × the 42 ids a scanner emits (≤3 KB on every
+callers, 2026-10-12): `a11y-audit` ~6 lines and at most 21 rows each for the URLs it did not audit and
+for what fails behind a dialog (pa11y-ci's per-URL output goes to the log only), `pull-tier` one line,
+`latin-urls` at most 20 rows and a `…and N more` row × 3 audits,
+`security-baseline` at most 12 rows per check id × the 47 ids a scanner emits (≤3 KB on every
 caller), `contract-check` rows bounded by the caller's manifest, a response checked on its first
 item only, × `max-endpoints` 25 (≤2.7 KB), `agent-benchmark` one URL and a table of at most 80
 rows (14.8 KB). A bound that grows with the code gets a selftest that renders its worst case and
 holds it under 900,000: `security-baseline`'s `reportBody()` in `tiers.mjs`, every emittable id
-at `safe()`'s caps (829,130 bytes at v1.32.0, 13 rows a group since then — 15 no longer fit — the two
-trufflehog legs carrying their 20-line log; each new id adds ≈19.7 KB, so three more fit and the fourth
-fails it: lower a cap or the rows first).
+at `safe()`'s caps (849,136 bytes at v1.34.0, with 12 rows a group, 13 since v1.32.0; the two trufflehog
+legs carry their 20-line log). A new id adds ≈18 KB and a new leg ≈13 KB, so two more ids fit: past
+that, lower a cap or the rows first.
 
 **A path the report names is relative to the workspace, as an annotation's `file=` is** — never
 the scanner's own spelling. osv-scanner v2 prints each lockfile by its absolute runner path, and a

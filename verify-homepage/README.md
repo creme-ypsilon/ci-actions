@@ -15,12 +15,17 @@ menu and responsive breakage until they were caught by eye across four devices
     (the canonical "page scrolls sideways / content cut off" test). Off-canvas
     drawers (fixed/absolute, `[inert]` / `aria-hidden`) are excluded so a slid-out
     mobile menu isn't a false positive.
-  - **collapsed landmark** — a declared landmark selector present but 0-height.
+  - **collapsed landmark** — a declared landmark selector present but 0-height, with nothing of it on show. A
+    `<header>` whose navbar is `position: fixed`, or whose children float, has a 0-height box and renders: not a
+    finding, unless a clipping (`overflow`) 0-height box cuts the content away.
   - **landmark overlap** — two **in-flow** landmarks (position `static`/`relative`)
     whose boxes intersect in both axes > `overlap-tolerance`. Fixed/sticky/absolute
     landmarks are excluded (a fixed header legitimately overlays `main`).
   - Both landmark findings **identify the element they resolved to** — see
     [Ambiguous landmark selectors](#ambiguous-landmark-selectors-report-only) below.
+  - **HTTP status** — a final status of 400 or more is a failing row (`load error: HTTP 404 …`), under the same
+    switch as a page that did not load, in every check: `nav`, `affordance` and each family (a `could not look`
+    fault there). An error page wears the site's own header and footer, so its layout says nothing.
 - **nav** (once per URL) — collect `textContent`+`href` of every `<a>` matched by
   the repo's `nav_selector` (read regardless of visibility, so it works at any
   breakpoint) and compare to the declared `items` — **count, order, label, href**.
@@ -74,11 +79,11 @@ jobs:
 
 | Input | Required | Default | Notes |
 |---|---|---|---|
-| `urls` | yes | — | Live URLs (production at cutover — **never a preview host**). |
-| `nav-file` | no | `scripts/verify-nav.json` | Nav inventory + landmarks, read from your checkout. Missing = nav skipped (render still runs). |
-| `viewports` | no | `desktop:1920x1080,laptop:1440x900,iphone:393x852,android:384x854` | `[name:]WxH`; width ≤600 emulates mobile. |
-| `checks` | no | `render,nav` | Any of `render`, `nav`, `affordance`, `focus`, `forms`, `target`, `motion`, `consent` (the last six are opt-in — not in the default). (`links` retired in v1.15.0 — fails the step.) |
-| `fail-on-structure` | no | `true` | `true` = BLOCK; `false` = report-only (WARN). Governs `render` and `nav` only. |
+| `urls` | yes | — | Live URLs (production at cutover — **never a preview host**). A `# note` is skipped to the end of its line. |
+| `nav-file` | no | `scripts/verify-nav.json` | Nav inventory + landmarks, read from your checkout. Missing, or holding `landmarks` alone = nav skipped (render still runs). There but unusable (does not parse, `items` with no `nav_selector`) = a failing nav row. |
+| `viewports` | no | `desktop:1920x1080,laptop:1440x900,iphone:393x852,android:384x854` | `[name:]W` or `[name:]WxH`; width ≤600 emulates mobile. Anything else is a [config error](#a-config-error-fails-the-run). |
+| `checks` | no | `render,nav` | Any of `render`, `nav`, `affordance`, `focus`, `forms`, `target`, `motion`, `consent` (the last six are opt-in — not in the default), in any case. Any other name is a [config error](#a-config-error-fails-the-run). (`links` retired in v1.15.0 — fails the step.) |
+| `fail-on-structure` | no | `true` | `true` = BLOCK; `false` = report-only (WARN). Governs `render` and `nav`, and a [config error](#a-config-error-fails-the-run) in any input. Every `fail-on-*` takes true/false in any case; any other value is reported and read as that input's default. |
 | `fail-on-affordance` | no | `false` | Governs `affordance` only. `true` = BLOCK on any finding, or on a fault in the check itself; `false` = report-only (WARN + `::warning` annotations). The opposite default of `fail-on-structure`, on purpose: a new check reports first. |
 | `fail-on-focus` | no | `false` | Governs `focus` only. Same contract as `fail-on-affordance`: `true` = BLOCK on a finding or a fault in the check; `false` = report-only. |
 | `fail-on-forms` | no | `false` | Governs `forms` only. |
@@ -88,11 +93,45 @@ jobs:
 | `fail-on-consent` | no | `false` | Governs `consent` only. |
 | `consent-selector` | no | `''` | `consent` only: CSS selector of the banner, overriding detection. A selector that matches nothing is a note, not a finding. |
 | `consent-allow` | no | `''` | `consent` only (v1.31.0): comma list of CSS selectors of checkboxes exempt from `consent-prechecked`, for a locked always-on category the detection misses. A selector that matches no checkbox in the banner, or is not CSS, is a note, not a finding. |
-| `max-urls` | no | `12` | Cap the rendered URL count. |
-| `verify-token` | no | `''` | `X-Verify-Source`, sent **only** to the target host (+ www/apex). |
-| `wait-ms` | no | `1200` | Settle time after load+networkidle. |
-| `overflow-tolerance` | no | `2` | Horizontal-overflow slack (px). |
-| `overlap-tolerance` | no | `4` | Landmark-overlap slack (px). |
+| `max-urls` | no | `12` | Cap the rendered URL count: the first ones listed. A list cut short is a `⚠️` line at the top of the report. |
+| `verify-token` | no | `''` | `X-Verify-Source`, sent **only** to the target host (+ www/apex), judged at every redirect hop — see [The verify token](#the-verify-token). |
+| `wait-ms` | no | `1200` | Settle time after load+networkidle. `0` = none. |
+| `overflow-tolerance` | no | `2` | Horizontal-overflow slack (px). `0` = none. |
+| `overlap-tolerance` | no | `4` | Landmark-overlap slack (px). `0` = none. |
+
+### A config error fails the run
+
+An input that would leave a check silently not run is a `❌ config error` line and exit 1, unless
+`fail-on-structure: false` (then `⚠️`, exit 0). What can still run does, so the report is there either way:
+
+- a name in `checks` that is no check, or a list with no name in it (`,`); an empty input is the default, `render,nav`;
+- a `viewports` entry that is neither `[name:]W` nor `[name:]WxH`;
+- `nav` as the only check with its `nav-file` missing: nothing was graded. Beside other checks a missing file stays
+  a skip, with no structure PASS printed when `nav` was the only structure check.
+
+A `nav-file` that exists but does not parse, or has `items` and no `nav_selector`, is a failing `nav` row; one with
+neither holds landmarks alone, and `nav` is skipped. If it does not parse, `render` measures the default landmarks
+and the report says so.
+
+An unusable *value* falls back to the default and is a `⚠️` line at the top of the report: a number input that is
+not a number, a `fail-on-*` that is neither true nor false.
+
+## The verify token
+
+`verify-token` goes out as `X-Verify-Source` on the requests of each page the action opens, and only on those to
+a host in `urls` or its www/apex variant. Every redirect hop is judged by its own URL (`scripts/request-scope.mjs`,
+the DevTools `Fetch` domain), so a first-party page, image, iframe or `fetch()` that redirects to another host
+arrives there without it. Before that the header was set with Playwright's `route.continue({ headers })`, which
+Chromium replays on every later hop: the third party received the token.
+
+- Over `https:` always; over `http:` only when your own URL for that host is `http:`. A cleartext hop of an https
+  site never carries it.
+- A popup, a worker and an out-of-process iframe send no token.
+- A value Chromium refuses as a header (a line break in the secret) is not sent; the page loads without it and the
+  report says so.
+
+Token or not, every run sends the cookie `_lscache_vary=1` to the same hosts: without it LiteSpeed's Guest Mode
+reloads the page mid-run (the reason `a11y-audit` sends it too).
 
 ## `verify-nav.json` (per repo)
 
@@ -113,12 +152,12 @@ array) fails CI. Keep it in sync when the menu genuinely changes.
 }
 ```
 
-- `nav_selector` — must return EXACTLY the top-level nav `<a>` in order. Pick the
+- `nav_selector` — required when `nav` is in `checks`. Must return EXACTLY the top-level nav `<a>` in order. Pick the
   canonical desktop list (read via `textContent`, so a `display:none`-at-mobile
   container is fine).
 - `items` — `label` is whitespace-normalized; `href` compares by **path**
   (trailing slash / absolute-vs-relative tolerated).
-- `landmarks` — selectors that must render with non-zero height on every page
+- `landmarks` — selectors that must render on every page (non-zero height, or content that shows)
   (default `["header","main","footer"]` if omitted). Read whenever the file
   exists, **independently of `checks`** — `checks: render` alone still honours
   your `landmarks` (before v1.8.0 it silently fell back to the defaults).
@@ -220,7 +259,7 @@ same page load as `render`, after the measurement, at every viewport.
 |---|---|---|
 | `label-missing` | a visible checkbox/radio has no `<label>` (wrapping, or `for=`), or has no accessible name at all | When plain text sits beside an unlabelled control (the agency-site shape) it is quoted — those are the words that should have been the label. |
 | `label-in-name` | the visible label text is not contained in the control's accessible name (WCAG 2.5.3) | Only an `aria-label` / `aria-labelledby` / `title` can break it: a name taken from the `<label>` contains its text by construction. With no `<label>`, the nearby visible text stands in for it. Compared case-folded with punctuation collapsed, Greek included. |
-| `label-click` | a **real mouse click** on the label's own text does not toggle the checkbox / select the radio | Hit-tested, so an overlay or `pointer-events: none` is caught, and the finding names the element that took the click. Text inside a link/button in the label is never clicked (it would navigate). Disabled and not-rendered controls are skipped, and so is an already-checked radio (a click cannot flip it). State is restored afterwards — the checkbox by the same click, a radio by re-selecting the group's previous choice. If a click navigates the page the leg stops and says so. **A first-visit cookie/consent banner that covers the label is rejected once** (its Reject / Decline / “necessary only” control — never Accept) and the click retried, because a fresh browser context always sees the banner and it is not a defect of the page; the report says it did (`ℹ️ … rejected the cookie banner`). A cover that is not a cookie banner (header, chat widget, promo), or a banner with no reject on its first layer, stays a finding. |
+| `label-click` | a **real mouse click** on the label's own text does not toggle the checkbox / select the radio | Hit-tested, so an overlay or `pointer-events: none` is caught, and the finding names the element that took the click. Text inside a link/button in the label is never clicked (it would navigate). Disabled and not-rendered controls are skipped, and so is an already-checked radio (a click cannot flip it). State is restored afterwards — the checkbox by the same click, a radio by re-selecting the group's previous choice. If a click navigates the page the leg stops and says so. **A first-visit cookie/consent banner that covers the label is rejected once** (its Reject / Decline / “necessary only” control, by the same words `consent` reads, Greek included — never Accept) and the click retried, because a fresh browser context always sees the banner and it is not a defect of the page; the report says it did (`ℹ️ … rejected the cookie banner`). A cover that is not a cookie banner (header, chat widget, promo), or a banner with no reject on its first layer, stays a finding. |
 | `cursor` | computed `cursor` is not `pointer` on `button`, `input[type=submit\|button\|reset\|image]`, `a[href]`, `summary`, `[role=button]`, `select`, `input[type=checkbox\|radio\|file]`, or a `<label>` that wraps/targets a checkbox or radio | `not-allowed` / `default` are fine only when the control is disabled. A visually-hidden native checkbox/radio/file input (a custom control) is skipped — its `<label>` carries the cursor. `pointer-events: none` and `[inert]` are skipped. A `select` and a bare checkbox default to `cursor: default` in the user-agent sheet, so unstyled ones **will** be flagged: that is the rule. |
 
 **Output.** Per URL: one line per finding *group* (one cause), `` `selector` ×N “quoted words” — what's wrong
@@ -295,7 +334,10 @@ template exactly:
 ### `focus` — can a keyboard user see where they are?
 
 A real Tab-walk (keyboard events, so `:focus-visible` matches) from the top of the page: at most 60 stops,
-ending when focus returns to the first stop, leaves the document or stops moving. Before each reading the
+ending when focus returns to the first stop, leaves the document or stops moving (the report says so for the last,
+and when the cap ends it: what follows was not checked). The walk goes on through an embed: in an open shadow root the
+inner element is judged (`host >> inner` in the report), in an iframe or a closed root nothing can be read, so Tab is
+pressed until focus comes out and the host is charged with nothing. Those presses count towards the 60. Before each reading the
 element's own finite CSS transitions are awaited (≤250ms), so a skip link that slides in, or a ring that
 fades in, is read where it ends up and not at its first frame.
 
@@ -487,7 +529,7 @@ would pass against the pre-v1.19.1 double print on the CI runner.
 **Step-summary legs (v1.29.6).** `fitReport` is checked against the cut built by
 hand at every cap across a hand-labelled report (a mid cut; a report with no
 row going whole). End to end, three bad pages and a good one under
-`render,nav,forms`, landmarks sized to pass the cap: the summary is at most
+`render,forms`, landmarks sized to pass the cap: the summary is at most
 900,000 bytes — the head, the advisory after the first `---` and the verdicts,
 every ❌ line and ⚠️ family, the cut inside the lines under them, each row with
 its page's heading and blank lines, and the note counting the rows left out with
@@ -525,7 +567,12 @@ identifiers only, and a fault in the check — an unevaluable page for all five,
 flag GOOD's fading rings (so the fixture really exercises the wait), and a `motion` CLS leg must read the
 phone viewport too (the `hadRecentInput` trap above).
 
-The crash-guard block at the end of the same file needs **neither** — it stubs
+**Live legs.** What `file://` cannot show runs against two loopback origins served by the self-test itself: the
+verify token over a navigation, an image, an iframe and a `fetch()` that each redirect off-host, the LiteSpeed
+cookie, and a 404 and a 500 wearing a healthy page's markup. `focus-embed.html` holds the Tab-walk's embeds,
+`landmark-zero-height.html` the 0-height landmarks that render beside the ones that do not.
+
+The crash-guard block of the same file needs **neither** — it stubs
 `playwright` in a temp dir, so it runs on a bare checkout. It asserts the same
 exactly-once rule for a local crash note.
 
@@ -559,7 +606,7 @@ Two implementation notes, both load-bearing:
 ## Honest limits
 
 The opt-in families are *rendered, read-only probes* — each README section above lists what it does not
-judge. Across all of them: they read the page as a fresh, cookie-less visitor on the weekly runner's network,
+judge. Across all of them: they read the page as a fresh visitor (no cookie but `_lscache_vary`) on the weekly runner's network,
 so a banner that appears after `wait-ms`, a flow behind a login, or anything that needs a click is not seen;
 a green run means "nothing here tripped these rules", not "accessible" (axe catches roughly a third of WCAG
 issues; the critics and a keyboard are the rest).

@@ -11,9 +11,11 @@ SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scan-identifi
 FAILS = []
 
 
-def run(root, *args):
+def run(root, *args, **extra):
     env = {**os.environ, "SCAN_IDENTIFIERS_ROOT": root}
     env.pop("GITHUB_ACTIONS", None)
+    env.pop("GIT_EDITOR", None)
+    env.update(extra)
     r = subprocess.run([sys.executable, SCRIPT, *args], cwd=root, env=env, capture_output=True, text=True)
     return r.returncode, r.stdout + r.stderr
 
@@ -144,6 +146,48 @@ def main():
         git(r, "add", "-A")
         rc, out = run(r, "--prune-baseline")
         check("--prune-baseline never adds a new hit", rc == 1 and "NOT added" in out, out)
+
+        # a file's own name, a symlink's target and UTF-16 text are published too
+        r4 = repo(); roots.append(r4)
+        write(r4, "docs/acmecorp-notes.bin", b"\0\1binary", mode="wb")
+        os.symlink("../clients/globex-corp", os.path.join(r4, "link"))
+        write(r4, "le.txt", "\ufeffhello acmecorp\n".encode("utf-16-le"), mode="wb")
+        write(r4, "be.txt", "one\ntwo acmecorp\n".encode("utf-16-be"), mode="wb")
+        write(r4, "real.bin", bytes(range(256)) * 40 + b"acmecorp", mode="wb")
+        git(r4, "add", "-A")
+        for mode in ((), ("--staged",)):
+            rc, out = run(r4, *mode)
+            name = " ".join(mode) or "whole tree"
+            check(f"{name}: a file name is scanned, a binary file's too", rc == 1 and "docs/acmecorp-notes.bin (its name):" in out, out)
+            check(f"{name}: a symlink's target is scanned", "link:1:" in out, out)
+            check(f"{name}: UTF-16 text is scanned, with a BOM and without", "le.txt:1:" in out and "be.txt:2:" in out, out)
+            check(f"{name}: a binary file's bytes are not text", "real.bin" not in out and "4 new hit(s)" in out, out)
+        rc, out = run(r4, GITHUB_ACTIONS="true")
+        check("an annotation for a name points at the file", "::error file=docs/acmecorp-notes.bin,line=1::" in out, out)
+
+        # the commit-msg hook: what git keeps is what is scanned. git sets GIT_EDITOR=: when no editor opens
+        r5 = repo(); roots.append(r5)
+        msg = os.path.join(r5, "msg")
+        for text, editor, conf, want, why in (
+            ("fix\n\n# acmecorp asked\n", ":", "", 1, "commit -m keeps a # line"),
+            ("fix\n\n# On branch acmecorp\n", "vi", "", 0, "an editor's # lines are dropped"),
+            ("fix\n# ------------------------ >8 ------------------------\nacmecorp\n", ":", "", 1, "commit -m keeps what follows a scissors line"),
+            ("fix\n# ------------------------ >8 ------------------------\nacmecorp\n", "vi", "", 0, "commit -v's diff is dropped"),
+            ("fix\n# acmecorp\n", "vi", "scissors", 1, "commit.cleanup=scissors keeps a # line above the scissors"),
+            ("fix\n# acmecorp\n", "vi", "verbatim", 1, "commit.cleanup=verbatim keeps it all"),
+            ("fix\n# acmecorp\n", ":", "strip", 0, "commit.cleanup=strip drops it without an editor too"),
+        ):
+            git(r5, "config", "commit.cleanup", conf or "default")
+            write(r5, "msg", text)
+            rc, out = run(r5, "--commit-msg", msg, GIT_EDITOR=editor)
+            check(f"commit-msg: {why}", rc == want, f"rc {rc} {out}")
+        git(r5, "config", "commit.cleanup", "default")
+        git(r5, "config", "core.commentChar", ";")
+        write(r5, "msg", "fix\n; acmecorp\n")
+        rc, out = run(r5, "--commit-msg", msg, GIT_EDITOR="vi")
+        write(r5, "msg", "fix\n# acmecorp\n")
+        rc2, out2 = run(r5, "--commit-msg", msg, GIT_EDITOR="vi")
+        check("commit-msg: core.commentChar decides which lines are comments", rc == 0 and rc2 == 1, out + out2)
 
         # hashed-only denylist works, and --hash produces what the scan matches
         h = subprocess.run([sys.executable, SCRIPT, "--hash", "Initech-Labs"], cwd=r, capture_output=True, text=True,

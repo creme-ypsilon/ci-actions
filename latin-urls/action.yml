@@ -2,14 +2,16 @@ name: 'Latin URLs (ASCII page-URL gate for Astro sites)'
 description: >-
   Fails the deploy job when a built page URL would percent-encode: a non-ASCII
   directory under src/pages, a non-ASCII page path under dist/ (uploads are
-  downloads and are exempt), or a pulled product slug that is not
-  [a-zA-Z0-9._-]. Runs AFTER the build step, BEFORE wrangler — the same three
-  audits the fleet's pre-push hook ran on a local build, moved to the build CI
-  already does. Exit 0 = clean, 1 = a finding, 2 = the gate faulted (no verdict).
+  downloads and are exempt; an asset may carry other printable ASCII, as in
+  logo@2x.png), or a pulled product slug that is not [a-zA-Z0-9._-]. Each of the
+  three directories may be a symlink to one. Runs AFTER the build step, BEFORE
+  wrangler — the same three audits the fleet's pre-push hook ran on a local
+  build, moved to the build CI already does. Exit 0 = clean, 1 = a finding,
+  2 = the gate faulted (no verdict).
 
 inputs:
   dist:
-    description: 'Built output directory to audit (must exist — run after the build step).'
+    description: 'Built output directory to audit (must exist and hold files — run after the build step).'
     required: false
     default: 'dist'
   pages-dir:

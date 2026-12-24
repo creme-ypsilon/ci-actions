@@ -31,6 +31,7 @@
 //
 // Report-mode first: verify-homepage's `fail-on-affordance` defaults to false. Spec:
 // ~/.claude/DISCIPLINES.md §7 (UI/UX — Gateable).
+import { inPage } from './ux-page.mjs';
 
 // The in-page half. ONE self-contained function (Playwright serialises it with .toString(), so it may
 // close over nothing from this module). `args.mode`: 'scan' (rules 1, 2's eligibility, 4),
@@ -152,30 +153,6 @@ export const AFFORDANCE_PAGE = (args) => {
   if (args.mode === 'state') {
     const el = controls()[args.index];
     return el ? { checked: el.checked, url: location.href } : null;
-  }
-
-  if (args.mode === 'dismiss') {
-    // What covers the point (args.x, args.y)? If it is a first-visit cookie/consent banner, press the
-    // REJECT control on its first layer (privacy-preserving: never accept) so the click leg can reach the
-    // control the banner was hiding. Anything else that covers it — a header, a chat widget, a promo — is
-    // left alone and stays a finding. Reject words are consent.mjs's.
-    const REJECT = /(?<![\p{L}\p{N}])(reject|decline|deny|refuse|necessary only|essential only|only necessary|only essential|necessary cookies only|do not accept|don't accept|dont accept|απορρι\p{L}*|μονο απαραιτητ\p{L}*)(?![\p{L}\p{N}])/u;
-    const BANNERISH = /cookie|consent|gdpr|privacy|συναινεση|cookies/i;
-    let hit = document.elementFromPoint(args.x, args.y);
-    let overlay = null;
-    for (let n = hit; n && n !== document.body; n = n.parentElement) {
-      const pos = getComputedStyle(n).position;
-      if (pos === 'fixed' || pos === 'sticky') { overlay = n; break; }
-    }
-    if (!overlay) return { skip: 'the cover is not a fixed/sticky overlay' };
-    const ident = [overlay.id, overlay.className && overlay.className.baseVal === undefined ? overlay.className : '', overlay.getAttribute('aria-label'), overlay.getAttribute('role')].join(' ');
-    if (!BANNERISH.test(ident) && !BANNERISH.test(norm(overlay.textContent).slice(0, 400))) return { skip: 'the cover is not a cookie/consent banner' };
-    const btn = [...overlay.querySelectorAll('button,[role="button"],a[href],input[type="button"],input[type="submit"]')]
-      .find((b) => rendered(b) && REJECT.test(norm(b.getAttribute('aria-label') || b.value || b.textContent).toLowerCase()));
-    if (!btn) return { skip: 'the cookie banner has no reject control on its first layer' };
-    const label = norm(btn.getAttribute('aria-label') || btn.value || btn.textContent).slice(0, 30);
-    btn.click();
-    return { dismissed: label, banner: selectorOf(overlay) };
   }
 
   if (args.mode === 'prepare') {
@@ -301,6 +278,29 @@ export const AFFORDANCE_PAGE = (args) => {
   return { findings, clickIdx, stats };
 };
 
+// What covers the point (a.x, a.y)? If it is a first-visit cookie/consent banner, press the REJECT control on its
+// first layer (privacy-preserving: never accept) so the click leg can reach the control the banner was hiding.
+// Anything else that covers it — a header, a chat widget, a promo — is left alone and stays a finding. The
+// words are `consent`'s own (./ux-page.mjs).
+const DISMISS = (H, a) => {
+  const { norm, strip, rendered, selectorOf, REJECT, COOKIEISH } = H;
+  let overlay = null;
+  for (let n = document.elementFromPoint(a.x, a.y); n && n !== document.body; n = n.parentElement) {
+    const pos = getComputedStyle(n).position;
+    if (pos === 'fixed' || pos === 'sticky') { overlay = n; break; }
+  }
+  if (!overlay) return { skip: 'the cover is not a fixed/sticky overlay' };
+  const ident = [overlay.id, overlay.getAttribute('class'), overlay.getAttribute('aria-label'), overlay.getAttribute('role')].join(' ');
+  if (!COOKIEISH.test(strip(ident)) && !COOKIEISH.test(strip(overlay.textContent).slice(0, 400))) return { skip: 'the cover is not a cookie/consent banner' };
+  const words = (b) => norm(b.getAttribute('aria-label') || b.value || b.textContent);
+  const btn = [...overlay.querySelectorAll('button,[role="button"],a[href],input[type="button"],input[type="submit"]')]
+    .find((b) => rendered(b) && REJECT.test(strip(words(b))));
+  if (!btn) return { skip: 'the cookie banner has no reject control on its first layer' };
+  const label = words(btn).slice(0, 30);
+  btn.click();
+  return { dismissed: label, banner: selectorOf(overlay) };
+};
+
 // The Node half: run the scan, then the real-click leg. Never throws a finding about the CALLER's page
 // as an exception — a fault here is the gate's, and is returned as `fault` so the caller can report it
 // as such (scanner-conventions.md: a scanner that could not look is a fault, never a PASS).
@@ -324,7 +324,7 @@ export async function runAffordance(page, { settleMs = 60, dismissSettleMs = 500
       // it once and look again; a cover that is not a banner (or a banner with no reject) stays a finding.
       if (!p.within && !dismissTried) {
         dismissTried = true;
-        const d = await page.evaluate(AFFORDANCE_PAGE, { mode: 'dismiss', x: p.x, y: p.y });
+        const d = await inPage(page, DISMISS, { x: p.x, y: p.y });
         if (d && d.dismissed) {
           out.notes.push(`${d.banner}: rejected the cookie banner (“${d.dismissed}”) to reach ${c.sel}`);
           await page.waitForTimeout(dismissSettleMs);

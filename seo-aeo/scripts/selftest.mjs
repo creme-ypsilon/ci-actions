@@ -6,13 +6,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createServer } from 'node:http';
-import { spawn } from 'node:child_process';
+import { createServer as createTlsServer } from 'node:https';
+import { createServer as createTcpServer } from 'node:net';
+import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   SEV, T0_CHECKS, T1_CHECKS, analyzePage, analyzeRobots, analyzeLlms, analyzeSitemap, analyzeRedirects,
   collectLdNodes, typesOf, safe, escapeData, escapeProperty, annotation, annotations, fitReport,
   spreadSample, parseTemplateMap, templateOf, samplePerTemplate, analyzeSitemapLastmod, analyzeAiUaProbe,
 } from './checks.mjs';
+import { followFetch, retryOnce, readToken } from './net.mjs';
+import { expandSitemap } from './sitemap.mjs';
 import {
   parseLinkHeader, analyzeAgentHome, analyzeWebmcp, analyzeMarkdownNegotiation, analyzeMarkdown404, analyzeContentSignal,
   analyzeLlmsGuidance, parseSkillsIndex, gradeSkillArtifacts, sha256hex, analyzeArd, analyzeTrustPages,
@@ -124,6 +128,29 @@ console.log('\n# robots.txt analyzer');
 {
   const r = analyzeRobots({ status: 404, body: '' });
   check('robots 404 → INFO robots-txt (valid per RFC, not the promotable WARN)', sevOf(r.findings, 'robots-txt').includes(SEV.INFO) && !sevOf(r.findings, 'robots-txt').includes(SEV.WARN));
+}
+
+{
+  // Groups and precedence (RFC 9309 §2.2.1-§2.2.3). `blocked`: which classic engines the file shuts out.
+  const blocked = (body) => (analyzeRobots({ status: 200, body }).findings.find((x) => x.id === 'search-engine-blocked')?.msg.match(/root: (.*?) —/) || [])[1] || '';
+  const CASES = [
+    ['consecutive User-agent lines are one group', 'User-agent: Googlebot\nUser-agent: Bingbot\nDisallow: /', 'Googlebot, Bingbot'],
+    ['…a comment, a blank line or a Sitemap between them does not split it', 'User-agent: Googlebot\n# both\n\nSitemap: https://e.test/s.xml\nUser-agent: Bingbot\nDisallow: /', 'Googlebot, Bingbot'],
+    ['…a rule does', 'User-agent: Googlebot\nDisallow: /shop/\nUser-agent: Bingbot\nDisallow: /', 'Bingbot'],
+    ['…and a group named twice is added up', 'User-agent: Googlebot\nAllow: /a\nUser-agent: Bingbot\nDisallow:\nUser-agent: Googlebot\nDisallow: /', 'Googlebot'],
+    ['Disallow: /* is a root block', 'User-agent: Googlebot\nDisallow: /*', 'Googlebot'],
+    ['Disallow: * too', 'User-agent: Googlebot\nDisallow: *', 'Googlebot'],
+    ['Allow wins a tie, whatever the order', 'User-agent: Googlebot\nAllow: /\nDisallow: /\nUser-agent: Bingbot\nDisallow: /\nAllow: /', ''],
+    ['the longest match wins: Disallow: /* over Allow: /', 'User-agent: Googlebot\nAllow: /\nDisallow: /*', 'Googlebot'],
+    ['…Allow: /* over Disallow: /', 'User-agent: Googlebot\nDisallow: /\nAllow: /*', ''],
+    ['Allow: /$ opens the homepage only', 'User-agent: Googlebot\nDisallow: /\nAllow: /$', 'Googlebot'],
+    ['a rule for some paths is not a root block', 'User-agent: Googlebot\nDisallow: /$\nDisallow: /*?\nDisallow: /*.php$\nDisallow: /wp-admin/', ''],
+    ['a wildcard or a prefix that some pages match is not one either', 'User-agent: Googlebot\nDisallow: /*page\nUser-agent: Bingbot\nDisallow: /*-\nDisallow: /s', ''],
+    ['an empty Disallow allows all', 'User-agent: *\nDisallow: /\nUser-agent: Googlebot\nDisallow:', 'Bingbot'],
+  ];
+  for (const [name, body, want] of CASES) check(`robots: ${name}`, blocked(body) === want, `blocked: ${blocked(body)}`);
+  check('robots: Disallow: /* for every agent is the blanket WARN', sevOf(analyzeRobots({ status: 200, body: 'User-agent: *\nDisallow: /*' }).findings, 'robots-txt').includes(SEV.WARN));
+  check('robots: a group named like an object member is a group, not a crash', (() => { try { return analyzeRobots({ status: 200, body: 'User-agent: constructor\nDisallow: /' }).robots.rootBlocked('constructor'); } catch { return false; } })());
 }
 
 console.log('\n# llms.txt analyzer');
@@ -385,6 +412,97 @@ console.log('\n# #16 — AEO promotion, bot lists, sitemap depth, UA probe, temp
   check('a standalone Offer', /Offer missing price/.test(fields({ '@type': 'Offer' })) && /Offer missing priceCurrency/.test(fields({ '@type': 'Offer', price: 1 })) && fields({ '@type': 'Offer', price: 1, priceCurrency: 'EUR' }) === '');
 }
 
+console.log('\n# Greek paths and pages, max-image-preview:none, null in valid JSON');
+{
+  const TYPED = '<script type="application/ld+json">{"@type":"WebPage"}</script>';   // a page type is inferred only beside JSON-LD
+  const page = (p, extra = TYPED, html) => P(html || HEAD(extra), { url: `https://example.com${encodeURI(p)}` });
+  for (const [p, want] of [['/προϊόν/λάμπα/', 'product'], ['/κατηγορία/φωτισμός/', 'listing'], ['/el/νέα/άρθρο/', 'article'], ['/ΕΠΙΚΟΙΝΩΝΊΑ/', 'contact'], ['/επικοινωνια', 'contact'], ['/νέαση/χ/', 'generic'], ['/product/lamp/', 'product']]) check(`page type of ${p} → ${want}`, page(p).pageType === want, page(p).pageType);
+  check('a path with a broken escape is read as it stands', P(HEAD(TYPED), { url: 'https://example.com/contact/%E0%A4%A' }).pageType === 'contact');
+  const { rules } = parseTemplateMap('^/προϊόν/ -> product\n^/%CE%BD -> raw');
+  check('template-map: a Greek pattern matches the encoded path, an encoded one still does', templateOf(`https://e.test${encodeURI('/προϊόν/x/')}`, rules) === 'product' && templateOf(`https://e.test${encodeURI('/νέα/')}`, rules) === 'raw');
+  const soft = (t) => ids(page('/x/', '', HEAD().replace(/<title>.*?<\/title>/, `<title>${t}</title>`)).findings).includes('soft-404');
+  check('soft-404: the Greek text, any case and accents; not a longer word or number', soft('Η σελίδα δεν βρέθηκε — Brand') && soft('Η ΣΕΛΙΔΑ ΔΕΝ ΒΡΕΘΗΚΕ') && soft('404') && !soft('Λάμπα 4040') && !soft('ρ404ρ'));
+  const robotsOf = (content, headers = {}) => P(HEAD(`<meta name="robots" content="${content}">`), { headers }).noindex;
+  check('max-image-preview:none is not noindex', !robotsOf('index, follow, max-image-preview:none, max-snippet:-1') && !robotsOf('', { 'x-robots-tag': 'max-image-preview: none' }));
+  check('…noindex and none beside it still are', robotsOf('max-image-preview:none, noindex') && robotsOf('none, max-image-preview:large') && robotsOf('', { 'x-robots-tag': 'none' }));
+
+  const survives = (fn) => { try { fn(); return true; } catch (e) { return e.message; } };
+  const ld = (o) => survives(() => page('/x/', `<script type="application/ld+json">${JSON.stringify(o)}</script>`));
+  for (const [name, o] of [['offers:[null]', { '@type': 'Product', offers: [null] }], ['itemListElement:[null]', { '@type': 'BreadcrumbList', itemListElement: [null, null] }], ['mainEntity:[null]', { '@type': 'FAQPage', mainEntity: [null] }], ['@type:"constructor"', { '@type': 'constructor' }], ['null', null]]) check(`JSON-LD ${name} is graded, not a crash`, ld(o) === true, ld(o));
+  const NULL = { status: 200, headers: { 'content-type': 'application/json' }, body: 'null' };
+  check('an ARD catalog or a skills index holding `null` is a WARN, not a crash', survives(() => {
+    if (!sevOf(analyzeArd(NULL, NULL, 'e.test'), 'agent-ard').includes(SEV.WARN) || !sevOf(parseSkillsIndex(NULL).findings, 'agent-skills-index').includes(SEV.WARN)) throw new Error('no WARN');
+  }) === true);
+  const refused = [403, 429, 503].map((status) => analyzeRedirects([{ label: 'http', host: 'e', variant: 'http://e/', chain: [{ url: 'http://e/', status }] }]));
+  check('a refused http probe is an INFO, never redirect-consistency', refused.every((r) => r.length === 1 && r[0].id === 'redirect-probe' && r[0].sev === SEV.INFO) && !T1_CHECKS.has('redirect-probe'), JSON.stringify(refused[0]));
+}
+
+console.log('\n# net.mjs — a redirect chain as a browser walks it');
+{
+  const seen = [];
+  const GREEK = '/\u03c3\u03b5\u03bb\u03af\u03b4\u03b1/';
+  const site = createServer((req, res) => {
+    const cookie = req.headers.cookie || '';
+    seen.push({ host: req.headers.host.split(':')[0], at: decodeURI(req.url), cookie });
+    const go = (location, ...set) => { res.writeHead(302, { location, ...(set.length ? { 'set-cookie': set } : {}) }); res.end(); };
+    if (req.url === '/challenge') return /pass=1/.test(cookie) ? res.end('the page') : go('/challenge', 'pass=1; Path=/; HttpOnly', 'old=1; Max-Age=0');
+    if (req.url === '/never') return go('/never', `turn=${seen.length}; Path=/`);
+    if (req.url === '/loop') return go('/loop');
+    if (req.url === '/hop') return go(`http://localhost:${site.address().port}/over`, 'mine=1');
+    if (req.url === '/over') return go('/end', 'theirs=1', 'gone=1');
+    if (req.url === '/end') return go('/last', 'gone=; Expires=Thu, 01 Jan 1970 00:00:00 GMT');
+    // The path's UTF-8 bytes as they are, which is how a site that does not escape them answers.
+    if (req.url === '/to-greek') return go(Buffer.from(GREEK, 'utf8').toString('latin1'));
+    return res.end(decodeURI(req.url));
+  });
+  await new Promise((r) => site.listen(0, r));
+  const at = `http://127.0.0.1:${site.address().port}`;
+  const walk = async (from, headers = {}) => { seen.length = 0; return retryOnce(() => followFetch(at + from, () => headers)); };
+  try {
+    const passed = await walk('/challenge', { cookie: 'own=1' });
+    check('a challenge that redirects to itself until its cookie returns ends on the page', passed.status === 200 && passed.body === 'the page' && seen.length === 2, JSON.stringify([passed, seen]));
+    check('...the caller\'s own cookie kept beside it, an expired one not sent', seen[1]?.cookie === 'own=1; pass=1', JSON.stringify(seen));
+    const never = await walk('/never');
+    check('one that sets a new cookie at every turn is an error, asked for once: nobody saw the page', /sets a new cookie at every turn/.test(never.error || '') && seen.length === 6, JSON.stringify([never, seen.length]));
+    const loop = await walk('/loop');
+    check('a loop with no cookie is the site\'s answer: its 302', !loop.error && loop.status === 302 && loop.redirectFault === 'a redirect loop', JSON.stringify(loop));
+    await walk('/hop');
+    check('a cookie goes back to the host that set it and to no other, and not once it is withdrawn', JSON.stringify(seen.map((s) => `${s.host}${s.at} ${s.cookie}`)) === JSON.stringify(['127.0.0.1/hop ', 'localhost/over ', 'localhost/end theirs=1; gone=1', 'localhost/last theirs=1']), JSON.stringify(seen));
+    const greek = await walk('/to-greek');
+    check('a Location in raw UTF-8 leads where a browser goes', greek.status === 200 && seen[1]?.at === GREEK, JSON.stringify(seen));
+  } finally { site.closeAllConnections(); site.close(); }
+
+  const bad = [];
+  check('a token with a line break is named without its value, and is not sent', readToken('verify-token', 'sek\nret', bad) === '' && bad.length === 1 && bad[0].name === 'verify-token' && !/sek|ret/.test(JSON.stringify(bad)), JSON.stringify(bad));
+  check('...one with spaces around it is trimmed, in silence', readToken('verify-token', ' t0k \n', bad) === 't0k' && bad.length === 1);
+}
+
+console.log('\n# sitemap.mjs — a sitemap nobody could read, and one that lists nothing');
+{
+  const doc = (tag, ...locs) => ({ status: 200, body: `<${tag}>${locs.map((l) => `<loc>${l}</loc>`).join('')}</${tag}>` });
+  const index = doc('sitemapindex', '/a.xml', '/b.xml');
+  const CASES = [
+    ...[401, 403, 408, 425, 429, 500, 503].map((status) => [`HTTP ${status}`, { '/': { status, body: '' } }, true]),
+    ['a failed fetch', { '/': { error: 'timed out' } }, true],
+    ...[404, 410, 302].map((status) => [`HTTP ${status}`, { '/': { status, body: '' } }, false]),
+    ['a page that is no sitemap', { '/': { status: 200, body: '<html></html>' } }, false],
+    ['an empty urlset', { '/': doc('urlset') }, false],
+    ['an index with no children', { '/': doc('sitemapindex') }, false],
+    ['an index none of whose children could be read', { '/': index, '/a.xml': { status: 503, body: '' }, '/b.xml': { error: 'timed out' } }, true],
+    ['...one of them read, and empty', { '/': index, '/a.xml': { status: 503, body: '' }, '/b.xml': doc('urlset') }, false],
+    ['...one of them missing', { '/': index, '/a.xml': { status: 503, body: '' }, '/b.xml': { status: 404, body: '' } }, false],
+  ];
+  const got = await Promise.all(CASES.map(([, routes]) => expandSitemap('/', async (u) => routes[u])));
+  CASES.forEach(([name, , unread], i) => check(`${name}: no page, ${unread ? 'and nobody read it' : 'and that is its content'}`, !!got[i].dead && got[i].unread === unread && got[i].urls.length === 0, JSON.stringify(got[i])));
+}
+
+console.log('\n# net.mjs and sitemap.mjs are one file each, restated');
+for (const [file, other] of [['net.mjs', 'contract-check'], ['net.mjs', 'form-protection'], ['sitemap.mjs', 'form-protection']]) {
+  const read = (p) => { try { return fs.readFileSync(fileURLToPath(new URL(p, import.meta.url)), 'utf8'); } catch { return null; } };
+  const theirs = read(`../../${other}/scripts/${file}`);
+  check(`${file} is byte for byte ${other}'s`, theirs !== null && theirs === read(`./${file}`));
+}
+
 console.log('\n# severity-tier contract');
 check('T0 core is exactly {http-200,title-present,h1-present}', [...T0_CHECKS].sort().join(',') === 'h1-present,http-200,title-present');
 check('promotable T1 set excludes T0 ids', ![...T0_CHECKS].some((c) => T1_CHECKS.has(c)));
@@ -553,6 +671,11 @@ console.log('\n# check.mjs end to end — the job log carries the report; CRITIC
   check('…promoted, it blocks', dp.status === 1 && dp.stdout.includes('❌ `duplicate-title`') && dp.stdout.includes('BLOCKED — 1 critical'), why(dp));
   const sm = await run({ SITEMAP_URL: `${BASE}/sm.xml`, URLS: `${BASE}/ok/`, MAX_URLS: '1', FAIL_ON_CRITICAL: 'true', CRITICAL_CHECKS: 'llms-txt' });
   check('a promoted llms-txt blocks a site with none', sm.status === 1 && sm.stdout.includes('❌ `llms-txt`'), why(sm));
+  check('urls beside a sitemap-url come first: max-urls: 1 leaves the page the caller named', sm.stdout.includes('pages checked: 1 ') && sm.stdout.includes(`[${BASE}/ok/]`), why(sm));
+  const first = await run({ SITEMAP_URL: `${BASE}/sm.xml`, URLS: `${BASE}/hostile/`, MAX_URLS: '1' });
+  check('…a page the sitemap does not list, too', first.stdout.includes(`[${BASE}/hostile/]`) && !first.stdout.includes(`[${BASE}/ok/]`), why(first));
+  const noted = await run({ URLS: `# the pages we sell from ${BASE}/gone/\r\n${BASE}/ok/   # the front one\n\t# ${BASE}/hostile/`, MAX_URLS: '2' });
+  check('a `# note` in urls is no page, wherever its line starts', noted.stdout.includes('pages checked: 1\n') && noted.stdout.includes(`[${BASE}/ok/]`) && !/Invalid URL|\/gone\/|\/hostile\//.test(noted.stdout), why(noted));
   const uaOff = await run({ URLS: `${BASE}/ok/` });
   check('ai-ua-probe is opt-in', !uaOff.stdout.includes('ai-ua-blocked'), why(uaOff));
   const ua = await run({ URLS: `${BASE}/ok/`, AI_UA_PROBE: 'true', FAIL_ON_CRITICAL: 'true', CRITICAL_CHECKS: 'ai-ua-blocked' });
@@ -579,6 +702,90 @@ console.log('\n# check.mjs end to end — the job log carries the report; CRITIC
     check('one ::error per CRITICAL (the promoted T1 included), none for a WARN, nothing else command-shaped',
       JSON.stringify(commands(a.stdout)) === JSON.stringify(expected('error', true)), JSON.stringify(commands(a.stdout)));
     check('annotations stay out of the step summary', commands(a.summary).length === 0);
+
+    // (A2) A second site, whose sitemap index loses pages. `hits` counts each GET, by path and Accept.
+    const hits = new Map();
+    const smap = (tag, locs) => `<?xml version="1.0"?><${tag}>${locs.map((l) => `<url><loc>${l}</loc></url>`).join('')}</${tag}>`;
+    const site = createServer((req, res) => {
+      const base = `http://${req.headers.host}`, key = `${req.url} ${req.headers.accept || ''}`;
+      if (!/GPTBot|OAI|Claude|Perplexity/.test(req.headers['user-agent'])) hits.set(key, (hits.get(key) || 0) + 1);
+      const send = (body, type = 'text/html', status = 200) => { res.writeHead(status, { 'content-type': type }); res.end(body); };
+      if (req.url === '/loop/') { res.writeHead(302, { location: '/loop/' }); return res.end(); }
+      if (req.url === '/moved') { res.writeHead(301, { location: '/b/' }); return res.end(); }
+      if (['/', '/a/', '/b/'].includes(req.url)) return send(OK(`${base}${req.url}`));
+      if (req.url === '/q/?a=1&b=2') return send(OK(`${base}/q/`));
+      if (req.url === '/robots.txt') return send(`User-agent: *\nAllow: /\nSitemap: ${base}/index.xml\n`, 'text/plain');
+      if (req.url === '/index.xml') return send(smap('sitemapindex', ['ok', 'broken', 'page', 'nested', 'empty', 'sixth'].map((n) => `${base}/sm-${n}.xml`)), 'application/xml');
+      if (req.url === '/sm-ok.xml') return send(smap('urlset', [`${base}/`, `${base}/a/`, `${base}/q/?a=1&amp;b=2`]), 'application/xml');
+      if (req.url === '/sm-broken.xml') return send('no', 'text/plain', 503);
+      if (req.url === '/sm-page.xml') return send('<html></html>');
+      if (req.url === '/sm-nested.xml') return send(smap('sitemapindex', [`${base}/sm-ok.xml`]), 'application/xml');
+      if (req.url === '/sm-empty.xml') return send(smap('urlset', []), 'application/xml');
+      if (req.url === '/.well-known/ard.json') return send('null', 'application/json');
+      return send('gone', 'text/plain', 404);
+    });
+    await new Promise((r) => site.listen(0, '127.0.0.1', r));
+    const LOSSY = `http://127.0.0.1:${site.address().port}`;
+    // A third, whose homepage and sitemap answer and whose other pages are all refused.
+    const shutSite = createServer((req, res) => {
+      const base = `http://${req.headers.host}`;
+      const body = { '/': OK(`${base}/`), '/robots.txt': `User-agent: *\nAllow: /\nSitemap: ${base}/sm.xml\n`, '/sm.xml': smap('urlset', [`${base}/x/`, `${base}/y/`]) }[req.url];
+      res.writeHead(body ? 200 : 403, { 'content-type': req.url === '/' ? 'text/html' : 'text/plain' });
+      res.end(body || 'no');
+    });
+    await new Promise((r) => shutSite.listen(0, '127.0.0.1', r));
+    const SHUT = `http://127.0.0.1:${shutSite.address().port}`;
+    try {
+      const idx = await run({ SITEMAP_URL: `${LOSSY}/index.xml`, URLS: `${LOSSY}/moved ${LOSSY}/b/`, FAIL_ON_CRITICAL: 'true' });
+      check('catalog `null` on a live site: no crash, exit 0', idx.status === 0 && once(idx) && idx.stdout.includes('/.well-known/ard.json has no entries'), why(idx));
+      check('an XML entity in <loc> is decoded: ?a=1&amp;b=2 answers 200', idx.stdout.includes(`[${LOSSY}/q/?a=1&b=2]`) && idx.stdout.includes('pages checked: 5\n'), why(idx));
+      const rows = [['broken', 'HTTP 503'], ['page', 'not a sitemap'], ['nested', 'an index inside an index, not followed'], ['sixth', 'not read: past the first 5 children of the index']].map(([n, w]) => `- ⚠️ ${LOSSY}/sm-${n}.xml — ${w}; its pages were not checked`);
+      check('each failed or skipped child sitemap is a ⚠️ naming it and why, an empty one is not', idx.stdout.includes(`\n### Sitemap\n${rows.join('\n')}\n\n### Pages\n`), idx.stdout.slice(0, 900));
+      const repeats = [...hits].filter(([k, n]) => n > (k.startsWith('/sm-broken.xml') ? 2 : 1));
+      check('each URL is fetched once a run, a failed sitemap twice', hits.size > 15 && repeats.length === 0, JSON.stringify(repeats));
+
+      const loop = await run({ URLS: `${LOSSY}/a/ ${LOSSY}/loop/`, FAIL_ON_CRITICAL: 'true' });
+      check('a looping page beside a healthy one BLOCKS on http-200, naming why', loop.status === 1 && loop.stdout.includes('`http-200` — returned HTTP 302, a redirect loop (expected 2xx)'), why(loop));
+      const deep = await run({ URLS: `${LOSSY}/a/` });
+      check('with no sitemap-url, a child the site check could not read is one sitemap-child ⚠️', deep.stdout.includes('⚠️ `sitemap-child` — child sitemap') && deep.stdout.includes('/sm-broken.xml was not read: HTTP 503'), why(deep));
+      const dead = await run({ SITEMAP_URL: `${LOSSY}/no-such.xml`, URLS: `${LOSSY}/a/`, FAIL_ON_CRITICAL: 'true', GITHUB_ACTIONS: 'true' });
+      check('a dead sitemap-url beside urls is CRITICAL no-urls-resolved, and the urls are still checked', dead.status === 1 && dead.stdout.includes(`yielded no page (HTTP 404); only \`urls\` was checked`) && dead.stdout.includes(`[${LOSSY}/a/]`)
+        && dead.stdout.includes(`::error title=seo-aeo no-urls-resolved::no-urls-resolved at ${LOSSY}/no-such.xml`), why(dead));
+      const unread = await run({ SITEMAP_URL: `${LOSSY}/sm-broken.xml`, URLS: `${LOSSY}/a/`, FAIL_ON_CRITICAL: 'true', GITHUB_ACTIONS: 'true' });
+      check('one that answers 503 is a WARN beside them: nobody read it', unread.status === 0 && unread.stdout.includes(`- ⚠️ **sitemap not read** — \`sitemap-url\` ${LOSSY}/sm-broken.xml yielded no page (HTTP 503); only \`urls\` was checked`)
+        && unread.stdout.includes(`[${LOSSY}/a/]`) && !unread.stdout.includes('::error'), why(unread));
+      const shut = await run({ URLS: `${SHUT}/`, FAIL_ON_CRITICAL: 'true', CRITICAL_CHECKS: 'sitemap-url-status' });
+      check('sampled sitemap URLs that all answer 403: an INFO that says so, promoted or not', shut.status === 0 && shut.stdout.includes('ℹ️ `sitemap-url-status` — none of the 2 sitemap URLs sampled across 2 could be read'), why(shut));
+      const secret = await run({ URLS: `${LOSSY}/a/`, VERIFY_TOKEN: 'sek-1\nret-2', FAIL_ON_CRITICAL: 'true' });
+      check('verify-token with a line break in it: named, never printed, and the pages are checked without it', secret.status === 0 && secret.stdout.includes('- ⚠️ input `verify-token` is "(not shown)"') && secret.stdout.includes(`[${LOSSY}/a/]`) && !/sek-1|ret-2/.test(secret.stdout + secret.stderr), why(secret));
+      const deadReport = await run({ SITEMAP_URL: `${LOSSY}/no-such.xml`, URLS: `${LOSSY}/a/`, FAIL_ON_CRITICAL: 'false' });
+      check('…and report mode still exits 0', deadReport.status === 0 && deadReport.stdout.includes('**critical: 1 ·'), why(deadReport));
+
+      for (const v of ['True', 'TRUE']) { const r = await run({ URLS: `${LOSSY}/none/`, FAIL_ON_CRITICAL: v }); check(`fail-on-critical: ${v} enforces, silently`, r.status === 1 && !r.stdout.includes('⚠️ input'), why(r)); }
+      const bad = await run({ URLS: `${LOSSY}/a/ ${LOSSY}/none/`, FAIL_ON_CRITICAL: 'yes', MAX_URLS: '-1', SITEMAP_SAMPLE: 'all', AI_UA_PROBE: 'on' });
+      check('fail-on-critical: yes, max-urls: -1, sitemap-sample: all, ai-ua-probe: on are named and take their defaults', bad.status === 0 && ['fail-on-critical` is "yes"', 'max-urls` is "-1"', 'sitemap-sample` is "all"', 'ai-ua-probe` is "on"'].every((s) => bad.stdout.includes(`- ⚠️ input \`${s}`))
+        && bad.stdout.includes('pages checked: 2\n') && bad.stdout.includes('report-only'), why(bad));
+      const none = await run({ URLS: `${LOSSY}/a/`, SITEMAP_SAMPLE: '0' });
+      check('sitemap-sample: 0 is still off, silently', !none.stdout.includes('⚠️ input') && !none.stdout.includes('sitemap-url-status'), why(none));
+    } finally { site.close(); shutSite.close(); }
+
+    // (A3) One port that speaks TLS and plaintext, as 443 and 80 do for one host (the certificate is made
+    // here, never committed). Port 80 refuses a request with no token, as a WAF does.
+    const key = path.join(tmp, 'k.pem'), cert = path.join(tmp, 'c.pem'), wire = [];
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', cert, '-days', '2', '-subj', '/CN=localhost'], { stdio: 'ignore' });
+    const answer = (scheme) => (req, res) => {
+      wire.push(`${scheme} ${req.headers['x-verify-source'] || '-'}`);
+      if (scheme === 'http') { res.writeHead(req.headers['x-verify-source'] ? 200 : 403); return res.end(); }
+      res.writeHead(req.url === '/' ? 200 : 404, { 'content-type': 'text/html' }); return res.end(OK(`https://${req.headers.host}/`));
+    };
+    const tls = createTlsServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, answer('https')), clear = createServer(answer('http'));
+    const front = createTcpServer((sock) => sock.once('data', (x) => { sock.pause(); (x[0] === 22 ? tls : clear).emit('connection', sock); sock.unshift(x); process.nextTick(() => sock.resume()); }).on('error', () => {}));
+    await new Promise((r) => front.listen(0, 'localhost', r));
+    try {
+      const w = await run({ URLS: `https://localhost:${front.address().port}/`, VERIFY_TOKEN: 'e2e-token', NODE_TLS_REJECT_UNAUTHORIZED: '0', FAIL_ON_CRITICAL: 'true', CRITICAL_CHECKS: 'redirect-consistency' });
+      check('https wired: the token rides https, never the http redirect probe', wire.includes('https e2e-token') && wire.includes('http -') && !wire.includes('http e2e-token'), JSON.stringify([...new Set(wire)]));
+      check('…whose 403 is an INFO, not a promoted redirect-consistency', w.status === 0 && w.stdout.includes('ℹ️ `redirect-probe`') && !w.stdout.includes('❌ `redirect-consistency`'), why(w));
+    } finally { front.close(); }
 
     // (B) Off Actions: stdout is the only output — the report prints once, with no commands. spawn
     // hands the child a SOCKET as stdout: the case that crashes an `appendFileSync('/dev/stdout')`
@@ -609,7 +816,9 @@ console.log('\n# check.mjs end to end — the job log carries the report; CRITIC
     // (E) The early exits — two of them run before check.mjs's first await, i.e. while the module is
     // still evaluating, so anything they touch must already be initialized (no TDZ crash).
     const e = await run({});
-    check('no input: skipped, exit 0, printed once, no crash', e.status === 0 && once(e) && e.stdout.includes('nothing to check (skipped)'), why(e));
+    check('no input: skipped, exit 0, printed once, no crash', e.status === 0 && once(e) && e.stdout.includes('- ⚠️ no `urls`/`sitemap-url` configured — nothing to check (skipped)'), why(e));
+    const eg = await run({ GITHUB_ACTIONS: 'true', FAIL_ON_CRITICAL: 'true' });
+    check('…on Actions, a ::warning says so, after the report', eg.status === 0 && eg.stdout.endsWith('::warning title=seo-aeo::neither urls nor sitemap-url is set, so nothing was checked\n') && once(eg), why(eg));
     const f = await run({ URLS: ' ', GITHUB_ACTIONS: 'true', FAIL_ON_CRITICAL: 'true' });
     check('input resolving to no URL: BLOCKED (exit 1), printed once, no crash', f.status === 1 && once(f) && f.stdout.includes('BLOCKED — gate checked nothing.'), why(f));
     check('…annotated as the one CRITICAL it counts', JSON.stringify(commands(f.stdout)) === JSON.stringify(['::error title=seo-aeo no-urls-resolved::no-urls-resolved']), JSON.stringify(commands(f.stdout)));
@@ -809,7 +1018,7 @@ console.log('\n# check.mjs end to end — the job log carries the report; CRITIC
       const CUT = 'export function fitReport(lines, runUrl, cap = SUMMARY_CAP) {';
       check('fault-injection anchor still present in checks.mjs', source.includes(CUT));
       fs.writeFileSync(path.join(faulty, 'checks.mjs'), source.replace(CUT, `${CUT} throw new Error('injected cut fault');`));
-      for (const f of ['check.mjs', 'agent.mjs']) fs.copyFileSync(path.join(HERE, f), path.join(faulty, f));
+      for (const f of fs.readdirSync(HERE).filter((n) => !['checks.mjs', 'selftest.mjs'].includes(n))) fs.copyFileSync(path.join(HERE, f), path.join(faulty, f));
       fs.symlinkSync(path.join(HERE, '..', 'node_modules'), path.join(faulty, 'node_modules'));
       const FAULT = "seo-aeo: the report is over the step summary's limit and could not be cut, so the summary does not carry it; the job log above holds every row (injected cut fault)";
       const sunk = await run(pages(650), path.join(faulty, 'check.mjs'));

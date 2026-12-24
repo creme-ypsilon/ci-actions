@@ -11,19 +11,24 @@ description: >-
 
 inputs:
   working-directory:
-    description: 'Directory to scan (recursively, skipping node_modules/vendor/dist/.git).'
+    description: >-
+      Directory whose lockfiles are scanned (recursively, skipping node_modules/vendor/dist/.git). The
+      unpinned-action scan reads the workflows at the repository root whatever this is.
     required: false
     default: '.'
   ecosystems:
     description: >-
       auto | npm | composer | "npm composer". auto = enable npm when a package-lock/pnpm-lock (etc.)
-      is present, composer when a composer.lock is present. Unknown ecosystems are reported + ignored.
+      is present, composer when a composer.lock is present. An explicit list restricts what counts:
+      advisories of other ecosystems reach neither the issue nor the block, and the report says how many
+      were left out. A name it does not know (a typo) is reported, and then nothing is left out.
     required: false
     default: 'auto'
   severity-floor:
     description: >-
       Minimum advisory severity that counts toward the issue / the optional block:
-      CRITICAL | HIGH | MODERATE | LOW (CVSS-bucketed; a vuln with no CVSS is treated as HIGH).
+      CRITICAL | HIGH | MODERATE | LOW (CVSS-bucketed; a vuln with no CVSS is treated as HIGH, a
+      malicious-package advisory, MAL-…, as CRITICAL).
     required: false
     default: 'HIGH'
   manage-issue:

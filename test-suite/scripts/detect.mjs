@@ -14,8 +14,19 @@ export const STATUS = { PASS: 'pass', FAIL: 'fail', NO_TESTS: 'no-tests', NO_STA
 export const safe = (s, max = 220) =>
   String(s == null ? '' : s).replace(/[\r\n]+/g, ' ').replace(/[`|<>[\]()]/g, '').slice(0, max);
 
-const readJson = (p) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; } };
 const exists = (p) => { try { return fs.existsSync(p); } catch { return false; } };
+
+// A manifest is { value } when it parses, {} when there is none, and { error } when it is there and
+// cannot be read: "no tests configured" is a green verdict, so a broken manifest must never read as it.
+// npm accepts a leading UTF-8 BOM; composer refuses one, so only package.json has it stripped (`bom`).
+function readManifest(dir, name, { bom = false } = {}) {
+  const file = path.join(dir, name);
+  if (!exists(file)) return {};
+  try {
+    const text = fs.readFileSync(file, 'utf8');
+    return { value: JSON.parse(bom ? text.replace(/^\uFEFF/, '') : text) };
+  } catch (e) { return { error: `${name} ${e instanceof SyntaxError ? 'does not parse' : 'cannot be read'}: ${(e && e.message) || e}` }; }
+}
 
 // ---------- stack detection ----------
 // auto: node if package.json, else php if composer.json, else none. An explicit `stack` skips
@@ -69,8 +80,7 @@ export function resolveNodeCommand(dir, pkg, pm) {
 
 // ---------- php command resolution ----------
 // composer "test" script → `composer test`; else pest/phpunit binary if vendored. No config → null.
-export function resolvePhpCommand(dir) {
-  const composer = readJson(path.join(dir, 'composer.json'));
+export function resolvePhpCommand(dir, composer = readManifest(dir, 'composer.json').value) {
   const scripts = composer && composer.scripts ? composer.scripts : {};
   if (scripts && Object.prototype.hasOwnProperty.call(scripts, 'test')) {
     return { argv: ['composer', 'run', '--no-interaction', 'test'], label: 'composer test', runner: 'composer-script' };
@@ -82,21 +92,27 @@ export function resolvePhpCommand(dir) {
 
 // ---------- top-level resolution ----------
 // Returns { stack, command|null, runner, label, reason } — command:null means "no tests
-// configured" for that stack (→ green PASS at the CLI), reason explains why.
+// configured" for that stack (→ green PASS at the CLI), reason explains why. `error` beside it means
+// the manifest is there and does not parse: a fault, not a green. `warning` is the same parse error
+// on a PHP stack that still has a vendored runner to run.
 export function resolveCommand(dir, requested = 'auto') {
   const stack = detectStack(dir, requested);
   if (stack === 'none') return { stack, command: null, reason: 'no package.json or composer.json detected — no stack to test' };
   if (stack === 'node') {
-    const pkg = readJson(path.join(dir, 'package.json')) || {};
+    const manifest = readManifest(dir, 'package.json', { bom: true });
+    if (manifest.error) return { stack, command: null, error: manifest.error, reason: manifest.error };
+    const pkg = manifest.value || {};
     const pm = detectNodePM(dir, pkg);
     const cmd = resolveNodeCommand(dir, pkg, pm);
     if (!cmd) return { stack, command: null, pm, reason: 'no "test" script and no known test runner (vitest) in dependencies' };
     return { stack, command: cmd.argv, runner: cmd.runner, label: cmd.label, pm };
   }
   // php
-  const cmd = resolvePhpCommand(dir);
+  const { value: composer = null, error } = readManifest(dir, 'composer.json');
+  const cmd = resolvePhpCommand(dir, composer);
+  if (!cmd && error) return { stack, command: null, error, reason: error };
   if (!cmd) return { stack, command: null, reason: 'no composer "test" script and no vendor/bin/pest|phpunit' };
-  return { stack, command: cmd.argv, runner: cmd.runner, label: cmd.label };
+  return { stack, command: cmd.argv, runner: cmd.runner, label: cmd.label, ...(error ? { warning: error } : {}) };
 }
 
 // ---------- pass/fail-count parsing ----------
@@ -186,6 +202,14 @@ export function parseTestFileList(output) {
     else if (l.trim()) break;
   }
   return files;
+}
+
+// How many times the listing command ran PHPUnit: its listings or its banners, whichever is more (in
+// `phpunit -c a.xml && phpunit -c b.xml` only the last run takes the option). Over one, the list
+// parsed above is one run's, and the other run's files would go untried behind a green.
+export function phpunitRuns(output) {
+  const count = (re) => (String(output || '').match(re) || []).length;
+  return Math.max(count(/^Available test files:\s*$/gm), count(/^PHPUnit \d\S* by Sebastian Bergmann\b/gm));
 }
 
 // How to list the test files and run one of them with the command the suite ran: the test-command

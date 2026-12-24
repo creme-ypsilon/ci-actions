@@ -7,11 +7,11 @@ description: >-
 
 inputs:
   urls:
-    description: 'Space/newline-separated URLs to audit (this OR sitemap-url).'
+    description: 'Space/newline-separated URLs to audit. With sitemap-url too, these come first. A page that answers HTTP 400 or over is reported as not audited, a fault.'
     required: false
     default: ''
   sitemap-url:
-    description: 'Sitemap to expand into the URL list.'
+    description: 'Sitemap, or sitemap index, to expand into the URL list. One that gives no page is a fault.'
     required: false
     default: ''
   standard:
@@ -23,11 +23,11 @@ inputs:
     required: false
     default: 'axe htmlcs'
   fail-on-violations:
-    description: 'true = BLOCK on any WCAG error; false = report-only (WARN).'
+    description: 'true = BLOCK on any WCAG error, or on a fault that left a page unaudited; false = report-only (WARN). In any case; any other value is report-only, and the run says so.'
     required: false
     default: 'false'
   max-urls:
-    description: 'Cap the number of URLs audited.'
+    description: 'Cap the number of URLs audited, urls before the sitemap. 0 audits nothing.'
     required: false
     default: '25'
   grade-behind-dialog:
@@ -42,7 +42,8 @@ inputs:
     description: >-
       Optional WAF/CF-bypass token, sent as X-Verify-Source. Scope (measured on
       pa11y-ci 5.0.0 / pa11y 10.0.0 / Chrome 156 by the real-install self-test): it
-      rides ONLY the navigation request to each audited URL and the sitemap fetch —
+      rides ONLY the navigation request to each audited URL and the sitemap fetch
+      (the sitemap's own host and its subdomains) —
       pa11y uses first-request-only request interception, so it is NOT sent with
       any subresource or to a redirect target. Still a secret sent to the audited
       origin: point this action only at first-party origins you trust, and prefer

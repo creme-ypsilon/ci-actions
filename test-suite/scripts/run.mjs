@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
-  STATUS, safe, resolveCommand, parseCounts, verdict, parseTestFileList, isolationPlan, defectLine,
+  STATUS, safe, resolveCommand, parseCounts, verdict, parseTestFileList, phpunitRuns, isolationPlan, defectLine,
   SUMMARY_CAP, fitReport,
 } from './detect.mjs';
 
@@ -16,9 +16,17 @@ const env = process.env;
 const WD = path.resolve(env.WORKING_DIRECTORY || '.');
 const STACK = (env.STACK || 'auto').trim();
 const TEST_COMMAND = (env.TEST_COMMAND || '').trim();
-const FAIL_ON_FAIL = (env.FAIL_ON_FAIL || 'false').trim() === 'true';
-const ISOLATE = (env.ISOLATE_FILES || 'false').trim() === 'true';
-const FAIL_ON_ISOLATION = (env.FAIL_ON_ISOLATION || 'false').trim() === 'true';
+// A true/false input, in any case. Any other value reads as false, so a typo never newly blocks, and is
+// reported: a caller who wrote `yes` believes the gate is on.
+const badInputs = [];
+function flag(input, raw) {
+  const v = (raw || '').trim().toLowerCase();
+  if (v && v !== 'true' && v !== 'false') badInputs.push(`${input} is "${safe(raw.trim(), 40)}", neither true nor false: read as false`);
+  return v === 'true';
+}
+const FAIL_ON_FAIL = flag('fail-on-fail', env.FAIL_ON_FAIL);
+const ISOLATE = flag('isolate-files', env.ISOLATE_FILES);
+const FAIL_ON_ISOLATION = flag('fail-on-isolation', env.FAIL_ON_ISOLATION);
 
 // The step summary is written only when there is one; a local run prints the job-log mirror (say(),
 // below) and nothing else. `/dev/stdout` as the summary (the old fallback, and a local idiom) means
@@ -138,6 +146,10 @@ function runIsolation(plan) {
     const why = !files ? `it exited ${listed.exit} with no "Available test files:" list` : !files.length ? 'it listed no test file' : `it exited ${listed.exit}`;
     return { state: 'error', files: 0, failing: [], reason: `${plan.label} --list-test-files did not list the test files: ${why}. isolate-files needs a PHPUnit that has --list-test-files` };
   }
+  const runs = phpunitRuns(listed.out);
+  if (runs > 1) {
+    return { state: 'error', files: 0, failing: [], reason: `the command runs PHPUnit more than once (${runs} runs in its listing), and only one run's files can be read from it. Give isolate-files one PHPUnit run per step` };
+  }
   const probed = parseTestFileList(exec(plan.probe(files[0])).out);
   if (!probed || probed.length !== 1 || real(probed[0]) !== real(files[0])) {
     return { state: 'error', files: 0, failing: [], reason: `${plan.label} with one test file appended would load ${probed ? probed.length : 'an unlisted set of'} files, not that one: the command already selects tests of its own, a path or a directory, so no run would be alone. Drop them from test-command` };
@@ -176,6 +188,7 @@ function renderIsolation(iso) {
   note(`- mode: ${FAIL_ON_FAIL ? '**BLOCK on test failure**' : 'report-only (never blocks)'}`);
   if (ISOLATE) note(`- isolate-files: ${FAIL_ON_ISOLATION ? '**BLOCK on a file that fails alone**' : 'report-only (never blocks)'}`);
   note(`- working dir: \`${WD_REL}\``);
+  for (const b of badInputs) { note(`- ⚠️ ${b}`); say(`test-suite: ⚠️ ${b}`); }
 
   if (!fs.existsSync(WD)) {
     note(`- ❌ working-directory \`${safe(WD)}\` does not exist`);
@@ -214,6 +227,16 @@ function renderIsolation(iso) {
       // true and NO suite executed. A repo whose tests are plain scripts needs `test-command:`.
       finish('no-stack', `PASS — no stack detected, NOTHING RAN (${safe(res.reason, 160)}). Set \`test-command:\` if this repo does have tests.`, 0);
     }
+    if (res.error) {
+      // The manifest is there and does not parse: whether it configures a suite is unknown, so this is
+      // a fault, never the green "no tests configured" below.
+      const why = safe(res.error, 200);
+      note(`- stack: **${stack}** — ❌ ${why}`);
+      note('');
+      note('**status: error**');
+      note(FAULT_BLOCKS ? `BLOCKED — ${why}. Nothing ran.` : `report-only — ${why}. Nothing ran; would BLOCK under fail-on-fail.`);
+      finish('error', FAULT_BLOCKS ? `BLOCKED — ${why}, NOTHING RAN` : `report-only — ${why}, NOTHING RAN — would BLOCK under fail-on-fail:true`, FAULT_BLOCKS ? 1 : 0);
+    }
     if (!res.command) {
       // Stack present but NO test config — green PASS, never a block.
       note(`- stack: **${stack}**${res.pm ? ` (${res.pm})` : ''} — no tests configured`);
@@ -230,6 +253,11 @@ function renderIsolation(iso) {
 
     label = res.label; runner = res.runner;
     note(`- stack: **${stack}**${res.pm ? ` (${res.pm})` : ''} · command: \`${safe(label, 160)}\``);
+    if (res.warning) {
+      const why = `${safe(res.warning, 200)} — running the vendored ${safe(runner, 20)} instead`;
+      note(`- ⚠️ ${why}`);
+      say(`test-suite: ⚠️ ${why}`);
+    }
     note('');
 
     // For a node package-script, if the chosen PM isn't on PATH degrade to npm (corepack-less

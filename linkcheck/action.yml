@@ -12,18 +12,28 @@ inputs:
     description: 'Rank Math sitemap_index.xml URL to expand into the page list.'
     required: true
   host:
-    description: 'Internal host. Links to this host + its subdomains are fatal if broken.'
+    description: >-
+      Internal host. Links to this host + its subdomains are fatal if broken. Case and a
+      trailing dot make no difference. `www.example.com` also means `example.com`, but no
+      other subdomain of it: give the bare domain to have those graded as your own.
     required: true
   verify-token:
-    description: 'X-Verify-Source WAF-bypass token. Sent ONLY to the internal host.'
+    description: >-
+      X-Verify-Source WAF-bypass token. Sent ONLY to the internal host, and over plain
+      http only when `sitemap-url` is itself an http:// URL.
     required: false
     default: ''
   allow-file:
-    description: 'Path (relative to the caller checkout) to a baselined-URL allow-list.'
+    description: >-
+      Path (relative to the caller checkout) to a baselined-URL allow-list (UTF-8, one URL
+      per line). A path that is no file is an empty list; a file that cannot be read faults
+      the run (exit 2, no verdict).
     required: false
     default: 'scripts/linkcheck-allow.txt'
   workers:
-    description: 'Concurrent curl workers.'
+    description: >-
+      Concurrent curl workers: a whole number of at least 1, empty for the default. Anything
+      else faults the run (exit 2, no verdict).
     required: false
     default: '10'
   manage-issue:
@@ -35,11 +45,16 @@ inputs:
       Fault the run when this crawl covered fewer than <fraction> x the median
       page count of previous good runs. Guards the collapsed-crawl class: a
       truncated page set otherwise produces a confident verdict about a site
-      that was never fetched. 0 disables the floor.
+      that was never fetched. A number from 0 to 1; anything else counts as 0.5.
+      0 disables the floor AND starts the history over from this run's own size:
+      set it for one run after the site itself shrank by half or more, which no
+      later run can tell from a truncated crawl, then take it out again.
     required: false
     default: '0.5'
   crawl-floor-min-history:
-    description: 'Good runs required before the floor arms. Below this, no run is judged.'
+    description: >-
+      Good runs required before the floor arms. Below this, no run is judged. At most
+      13, the runs the history keeps; more counts as 13, anything but a number as 3.
     required: false
     default: '3'
   manage-baseline:
@@ -82,8 +97,14 @@ runs:
         # X-Verify-Source token to it (+ subdomains) and never carries it to a
         # cross-host child-sitemap or redirect target.
         LINKCHECK_HOST: ${{ inputs.host }}
+        SITEMAP_URL: ${{ inputs.sitemap-url }}
+        # Where it lists the sitemaps it could not read; no file when it read them all.
+        LINKCHECK_UNREAD: linkcheck-unread.txt
+      # Every value a run: body here reads comes through `env:`. GitHub pastes `${{ }}` into
+      # the script's text, where a quote in the value ends the string and the rest runs.
       run: |
-        python3 "${{ github.action_path }}/scripts/sitemap-urls.py" "${{ inputs.sitemap-url }}" > pages.txt
+        rm -f linkcheck-unread.txt     # an earlier linkcheck step's, in the same job
+        python3 "${{ github.action_path }}/scripts/sitemap-urls.py" "$SITEMAP_URL" > pages.txt
         N=$(grep -c . pages.txt || true)
         echo "Collected $N page URLs across the sitemap"
         [ "$N" -gt 0 ] || { echo "::error::sitemap expansion produced no URLs (sitemap down?)"; exit 1; }
@@ -92,6 +113,11 @@ runs:
         # history — nothing inside one run can tell a small site from a truncated
         # one.
         echo "pages=$N" >> "$GITHUB_OUTPUT"
+        # A sitemap that is not there (404, 410) has no pages. One that could not be read has
+        # pages nobody knows of, and the crawl step must not call the site clean without them.
+        pageset=complete
+        [ ! -s linkcheck-unread.txt ] || pageset=incomplete
+        echo "pageset=$pageset" >> "$GITHUB_OUTPUT"
 
     # Decide BEFORE the crawl, so the decision is on the record even if the crawl
     # dies — and so the reason is in the log next to the page count it judged.
@@ -101,12 +127,15 @@ runs:
       id: floor
       if: ${{ inputs.crawl-floor-fraction != '0' }}
       shell: bash
+      env:
+        PAGES: ${{ steps.sitemap.outputs.pages }}
+        BASELINE: ${{ github.workspace }}/.linkcheck-baseline.json
+        FLOOR_FRACTION: ${{ inputs.crawl-floor-fraction }}
+        FLOOR_MIN_HISTORY: ${{ inputs.crawl-floor-min-history }}
       run: |
         d=$(python3 "${{ github.action_path }}/scripts/crawl-floor.py" decide \
-              --pages "${{ steps.sitemap.outputs.pages }}" \
-              --baseline "${{ github.workspace }}/.linkcheck-baseline.json" \
-              --fraction "${{ inputs.crawl-floor-fraction }}" \
-              --min-history "${{ inputs.crawl-floor-min-history }}" 2>floor.err)
+              --pages="$PAGES" --baseline="$BASELINE" \
+              --fraction="$FLOOR_FRACTION" --min-history="$FLOOR_MIN_HISTORY" 2>floor.err) || true
         cat floor.err
         # Fail CLOSED on an empty read, and note WHICH way "closed" points here:
         # towards not judging. An empty stdout means the script produced no token
@@ -131,11 +160,14 @@ runs:
         LINKCHECK_WORKERS: ${{ inputs.workers }}
         LINKCHECK_ALLOW: ${{ github.workspace }}/${{ inputs.allow-file }}
         VERIFY_HOMEPAGE_TOKEN: ${{ inputs.verify-token }}
+        # Its scheme decides whether the token may travel over http: at all.
+        LINKCHECK_SITEMAP_URL: ${{ inputs.sitemap-url }}
         # Through `env:`, not `${{ }}` inline in the body, so selftest.py can
         # extract this run: block and execute it under the real bash flags with
         # the decision set directly. The 2026-09-04 bug shipped because the
         # assertions could only read the wiring, never run it.
         LINKCHECK_FLOOR_DECISION: ${{ steps.floor.outputs.decision }}
+        LINKCHECK_PAGESET: ${{ steps.sitemap.outputs.pageset }}
         # The step summary's cut (see its comment at the end of the body).
         FIT_REPORT: ${{ github.action_path }}/scripts/fit-report.py
         REPO: ${{ github.repository }}
@@ -175,7 +207,7 @@ runs:
         set -o pipefail
         # Clear the side files FIRST. A stale linkcheck-review.txt (or -warn.txt) from an earlier
         # invocation in the same job would be re-uploaded under the same artifact
-        # name (upload-artifact@v4 rejects a duplicate name, so the second one 409s),
+        # name (upload-artifact rejects a duplicate name, so the second one 409s),
         # and a stale linkcheck-verdict.txt would let a SKIPPED crawl look like it
         # ran. The selftest's unset-verdict pass depends on that file's ABSENCE.
         rm -f linkcheck-review.txt linkcheck-warn.txt linkcheck-verdict.txt
@@ -216,6 +248,24 @@ runs:
           verdict=fault
           rc=2
         fi
+        # AN UNREAD SITEMAP INVALIDATES ONLY THE CLEAN ONE. A link found broken is broken
+        # whatever else was missed, but "nothing is broken" covers the pages that were reached,
+        # and `clean` closes the issue: one 502 on a child sitemap used to do that.
+        if [ "${LINKCHECK_PAGESET:-}" = "incomplete" ]; then
+          {
+            echo
+            echo "=== PAGE SET INCOMPLETE — some of this site's pages were never crawled ==="
+            echo "$(grep -c . linkcheck-unread.txt) sitemap(s) could not be read, so the pages in them are unknown."
+            echo "The first of them (at most 10), each with what it answered:"
+            # `- `, not blanks: the runner trims a line before it looks for a `::command::`.
+            head -10 linkcheck-unread.txt | sed 's/^/  - /'
+            if [ "$verdict" = clean ]; then
+              echo "Nothing is broken on the pages that were reached, which is not a clean site:"
+              echo "no verdict, and the tracking issue is left exactly as it was."
+            fi
+          } | tee -a linkcheck-report.txt || true
+          if [ "$verdict" = clean ]; then verdict=fault; rc=2; fi
+        fi
         { echo "rc=$rc"; echo "verdict=$verdict"; } >> "$GITHUB_OUTPUT"
         # The same verdict as a FILE, so a caller can assert the discriminator
         # directly. A composite's `outputs:` mapping is not readable by the caller
@@ -255,16 +305,21 @@ runs:
     # conclusion) on a page set the floor did not call collapsed. Recording a
     # collapsed run would drag the median down towards the truncated size and
     # disarm the floor after a few bad weeks — the guard quietly training itself
-    # to accept the thing it exists to catch.
+    # to accept the thing it exists to catch. A page set with a sitemap missing is not
+    # this site's size either. At fraction 0 it still records, and starts the history over
+    # (crawl-floor.py): skipped there, a site that shrank for good had no way out.
     - name: Record this crawl's size in the baseline
-      if: ${{ !cancelled() && inputs.crawl-floor-fraction != '0'
-              && steps.floor.outputs.decision != 'collapsed'
+      if: ${{ !cancelled() && steps.floor.outputs.decision != 'collapsed'
+              && steps.sitemap.outputs.pageset != 'incomplete'
               && (steps.crawl.outputs.verdict == 'clean' || steps.crawl.outputs.verdict == 'broken') }}
       shell: bash
+      env:
+        PAGES: ${{ steps.sitemap.outputs.pages }}
+        BASELINE: ${{ github.workspace }}/.linkcheck-baseline.json
+        FLOOR_FRACTION: ${{ inputs.crawl-floor-fraction }}
       run: |
         python3 "${{ github.action_path }}/scripts/crawl-floor.py" record \
-          --pages "${{ steps.sitemap.outputs.pages }}" \
-          --baseline "${{ github.workspace }}/.linkcheck-baseline.json"
+          --pages="$PAGES" --baseline="$BASELINE" --fraction="$FLOOR_FRACTION"
 
     # continue-on-error: a cache write is a convenience, never a verdict. A cache
     # service blip, or a second linkcheck invocation in one job hitting the same
@@ -273,8 +328,8 @@ runs:
     - name: Save the crawl-size baseline
       continue-on-error: true
       if: ${{ !cancelled() && inputs.manage-baseline == 'true'
-              && inputs.crawl-floor-fraction != '0'
               && steps.floor.outputs.decision != 'collapsed'
+              && steps.sitemap.outputs.pageset != 'incomplete'
               && (steps.crawl.outputs.verdict == 'clean' || steps.crawl.outputs.verdict == 'broken') }}
       uses: actions/cache/save@v6
       with:
@@ -285,7 +340,7 @@ runs:
     # (v1.33.0); the rows are here and in the run log. Artifact name unchanged.
     - name: Upload the REVIEW queue (WAF-fronted URLs to verify out-of-band) and the WARN list
       if: ${{ always() }}
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: linkcheck-review
         path: |
@@ -297,9 +352,10 @@ runs:
     # Issue lifecycle keys on the crawler's OWN verdict, never on `failure()`.
     #   broken → real broken links   → open/comment.
     #   clean  → verified clean      → close.
-    #   fault  → the crawler crashed → do NEITHER. We did not check the links, so we
-    #            can neither report them broken nor declare them clean; the step is
-    #            already red and the crash detail is already in the step summary.
+    #   fault  → the crawler crashed, or it never saw the whole site (a collapsed page
+    #            set, a sitemap that could not be read) → do NEITHER. We can neither
+    #            report links broken nor declare them clean; the step is already red
+    #            and the reason is already in the step summary.
     #   unset  → the crawl step never ran (e.g. sitemap expansion failed) → also
     #            neither. This case needs a NON-NUMERIC token to work: an unset output
     #            compared against '0' coerces to 0 == 0 and reads as CLEAN. It did

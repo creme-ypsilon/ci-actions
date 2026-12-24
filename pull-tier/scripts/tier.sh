@@ -9,7 +9,8 @@
 # measured 2026-09-21) although content changes arrive by repository_dispatch,
 # incrementally, and actions/cache had already restored the last pulled state. The
 # cache is trusted only on its own evidence: the marker `record` left, young enough,
-# whose fingerprint still matches the files on disk.
+# whose fingerprint still matches the files on disk, and whose hash of the pull inputs is
+# that of this run's commit too.
 set -uo pipefail
 
 # ---- crash guard — armed before EVERY other statement ------------------------
@@ -75,22 +76,51 @@ fingerprint() {
 # top-level `x` — that errs toward "not matched", i.e. toward the fail-safe when this
 # is used to skip; here a miss means NOT forcing a pull, so callers list top-level
 # files explicitly (the fleet's lists do).
-matches_any() {  # matches_any <file> ; reads $PATHS
-  local f="$1" g pat
-  printf '%s\n' "$PATHS" | while IFS= read -r g; do
-    g=${g## }; g=${g%% }
-    [ -n "$g" ] || continue
-    pat=${g//\*\*/\*}
+GLOBS=()                         # $PATHS so translated, once: inputs_hash asks about every file
+while IFS= read -r g; do
+  g=${g## }; g=${g%% }; g=${g//\*\*/\*}
+  [ -z "$g" ] || GLOBS+=("$g")
+done <<< "$PATHS"
+matches_any() {  # matches_any <file>
+  local pat
+  for pat in ${GLOBS[@]+"${GLOBS[@]}"}; do      # bash 3.2 calls an empty array unbound
     # shellcheck disable=SC2254  # the pattern is meant to glob
-    case "$f" in $pat) echo hit; return 0 ;; esac
-  done | grep -q hit
+    case "$1" in $pat) return 0 ;; esac
+  done
+  return 1
 }
+
+# One hash over the pull inputs as HEAD_SHA has them: mode, blob id and path of each file $PATHS
+# matches. Not the commit: GitHub makes a pull request's merge commit anew for every run, so no
+# later checkout has the one the content was pulled at. Fails when git cannot list the files.
+inputs_hash() {
+  local list line
+  # -z (v1.24.2): git's default core.quotePath C-quotes a non-ASCII path, which no glob matches.
+  # NULs become newlines for the loop, and pipefail keeps git's exit.
+  list=$(git ls-tree -r -z "$HEAD_SHA" 2>/dev/null | tr '\0' '\n') || return 1
+  [ -n "$list" ] || return 1
+  while IFS= read -r line; do
+    if matches_any "${line#*$'\t'}"; then printf '%s\n' "$line"; fi
+  done <<< "$list" | git hash-object --stdin 2>/dev/null
+}
+
+# The object id the marker holds under <key>, or nothing.
+marker_id() { sed -n "1s/.*\"$1\":\"\([0-9a-f]*\)\".*/\1/p" "$MARKER" 2>/dev/null; }
 
 case "$MODE" in
   record)
     mkdir -p "$(dirname "$MARKER")" 2>/dev/null || true
+    # A content event may have pulled only the changed items, so the rest of the cache is still
+    # what the older marker's inputs made of it: keep their hash (and their commit, for whoever
+    # reads the marker), or the next push would skip the full pull a changed input still owes.
+    keep=""
+    for ev in $FORCE_EVENTS; do
+      [ "$EVENT_NAME" != "$ev" ] || [ ! -f "$MARKER" ] || keep=1
+    done
+    if [ -n "$keep" ]; then sha=$(marker_id sha); inputs=$(marker_id inputs)
+    else sha=$HEAD_SHA; inputs=$(inputs_hash) || inputs=""; fi
     {
-      printf '{"at":%s,"sha":"%s","fingerprint":[' "$(date +%s)" "$HEAD_SHA"
+      printf '{"at":%s,"sha":"%s","inputs":"%s","fingerprint":[' "$(date +%s)" "$sha" "$inputs"
       first=1
       fingerprint | while IFS= read -r line; do
         [ "$first" = 1 ] && first=0 || printf ','
@@ -98,7 +128,7 @@ case "$MODE" in
       done
       printf ']}\n'
     } > "$MARKER"
-    printf '%s\n' "pull-tier: marker recorded at $MARKER ($(fingerprint | tr '\n' ';'))" >&2
+    printf '%s\n' "pull-tier: marker recorded at $MARKER ($(fingerprint | tr '\n' ';'))${inputs:+, pull inputs $inputs}" >&2
     finish 0 ;;
   decide) ;;
   *) echo "::warning title=pull-tier::unknown mode '$MODE' — resolving to pull" >&2; decide true "unknown mode '$MODE'" ;;
@@ -117,23 +147,27 @@ case "$EVENT_NAME" in
 esac
 case "$base" in ""|0000000000000000000000000000000000000000) decide true "no known base for '$EVENT_NAME' (first push / new branch)" ;; esac
 git cat-file -e "$base^{commit}" 2>/dev/null || decide true "base $base is not in this checkout (shallow clone?)"
-# -z (v1.24.2): without it git's default core.quotePath prints a path with a non-ASCII byte
-# C-quoted, `"src/lib/\316\273.ts"`, which no glob matches, so a changed Greek-named pull
-# input forced no pull. NULs become newlines for the loop below (pipefail keeps git's exit).
-changed=$(git diff --name-only -z "$base" "$HEAD_SHA" 2>/dev/null | tr '\0' '\n') || decide true "git diff $base..$HEAD_SHA failed"
-if [ -n "$PATHS" ] && [ -n "$changed" ]; then
-  while IFS= read -r f; do
-    [ -n "$f" ] || continue
-    if matches_any "$f"; then decide true "'$f' is a pull input (changed in $base..$HEAD_SHA)"; fi
-  done <<< "$changed"
-fi
+# -z as in inputs_hash. --no-renames: a file moved OUT of a watched path is otherwise named by
+# its new path only.
+changed=$(git diff --name-only --no-renames -z "$base" "$HEAD_SHA" 2>/dev/null | tr '\0' '\n') || decide true "git diff $base..$HEAD_SHA failed"
+while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  if matches_any "$f"; then decide true "'$f' is a pull input (changed in $base..$HEAD_SHA)"; fi
+done <<< "$changed"
 
-# 3. The cache must vouch for itself: marker present, young, fingerprint intact.
+# 3. The cache must vouch for itself: marker present, young, made by these pull inputs,
+# fingerprint intact.
 [ -f "$MARKER" ] || decide true "no marker at $MARKER (cold cache, evicted, or first run)"
 at=$(sed -n 's/.*"at":\([0-9]*\).*/\1/p' "$MARKER" | head -1)
 case "$at" in ''|*[!0-9]*) decide true "marker at $MARKER is unreadable" ;; esac
 age_days=$(( ( $(date +%s) - at ) / 86400 ))
 [ "$age_days" -le "$MAX_AGE_DAYS" ] || decide true "marker is ${age_days}d old (max ${MAX_AGE_DAYS}d)"
+# The event's own range misses an input that an earlier push changed whose run died before
+# `record`, and one that a pull request's last run had and this one takes back.
+made_by=$(marker_id inputs)
+[ -n "$made_by" ] || decide true "marker at $MARKER does not say which pull inputs made the cached content (an older version wrote it, or git could not list them)"
+now=$(inputs_hash) || decide true "git could not list the files of $HEAD_SHA, so nobody knows its pull inputs"
+[ "$now" = "$made_by" ] || decide true "the pull inputs are not the ones the cached content was pulled with (at commit $(marker_id sha))"
 want=$(sed -n 's/.*"fingerprint":\[\(.*\)\].*/\1/p' "$MARKER" | head -1 | tr -d '"' | tr ',' '\n')
 have=$(fingerprint)
 [ "$want" = "$have" ] || decide true "on-disk fingerprint differs from the marker's ($(printf '%s' "$have" | tr '\n' ';') vs $(printf '%s' "$want" | tr '\n' ';'))"

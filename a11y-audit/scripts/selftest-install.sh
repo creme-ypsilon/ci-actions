@@ -19,7 +19,9 @@
 #     verify-token rides the sitemap fetch and each audited navigation, and nothing else: no
 #     subresource or fetch on either origin, no redirect target (selftest-fixtures.mjs check). The
 #     canary reaches neither the log nor the summary. Violations are reported in report mode and
-#     BLOCK in enforce mode; a clean page passes; none of them is reported as a crash.
+#     BLOCK in enforce mode; a clean page passes; none of them is reported as a crash. A page that
+#     answers 404 or 500 is a crash naming the status, as Chromium saw it; an index is expanded; page
+#     text that starts a log line with a workflow command is held.
 # Exit 0 = every assertion held.
 
 set -uo pipefail
@@ -174,6 +176,24 @@ run_real banner-fixed true GRADE_BEHIND_DIALOG=block URLS="$A/banner-fixed"
 check "the same banner over a page with an h1 and a main: exit 0" eval '[ "$rc" = 0 ] && ! grep -q "BLOCKING" "$summary"'
 run_real banner-off true GRADE_BEHIND_DIALOG=off URLS="$A/banner"
 check "off: no second pass, exit 0" eval '[ "$rc" = 0 ] && ! grep -q "page-has-heading-one" "$summary"'
+
+run_real http-errors true URLS="$A/page $A/gone $A/broken"
+check "a 404 and a 500 inside the site's chrome, beside a clean page, enforcing: exit 1 as a crash, no WCAG errors claimed" \
+	eval '[ "$rc" = 1 ] && ! not_crashed && ! grep -q "WCAG errors found" "$summary" && grep -qF "2 of 3 URLs were not audited" "$summary"'
+check "…each named with the status Chromium got" \
+	eval 'grep -qF "HTTP 404, so it was not audited: \`$A/gone\`" "$summary" && grep -qF "HTTP 500, so it was not audited: \`$A/broken\`" "$summary"'
+run_real http-report false GRADE_BEHIND_DIALOG=off URLS="$A/gone"
+check "…report mode: exit 0, still named" eval '[ "$rc" = 0 ] && grep -qF "HTTP 404" "$summary"'
+run_real unreachable true GRADE_BEHIND_DIALOG=off URLS="$A/page http://127.0.0.1:1/"
+check "one clean page, one unreachable: a crash naming 1 of 2, no WCAG errors claimed" \
+	eval '[ "$rc" = 1 ] && grep -qF "1 of 2 URLs were not audited" "$summary" && ! grep -q "WCAG errors found" "$summary"'
+run_real index true VERIFY_TOKEN="$canary" GRADE_BEHIND_DIALOG=off SITEMAP_URL="$A/sitemap-index.xml"
+check "a sitemap index: exit 0, its three pages audited and no XML file" \
+	eval '[ "$rc" = 0 ] && [ "$(grep -c "^ > .* - 0 errors" "$log")" = 3 ] && ! grep -q "^ > .*\.xml" "$log"'
+run_real inject true GITHUB_ACTIONS=true GRADE_BEHIND_DIALOG=off URLS="$A/inject"
+check "page text does start a log line with ::error:: (else the next check is vacuous)" grep -qE '^ *::error::injected' "$log"
+check "…held between ::stop-commands::<token> and ::<token>::" \
+	awk '/^::stop-commands::/ { w = substr($0, 18) } /^ *::error::injected/ { ok = (w != "") } $0 == "::" w "::" { w = ""; closed = 1 } END { exit !(ok && closed) }' "$log"
 
 echo "== $n assertions, $([ "$fail" = 0 ] && echo 'all held' || echo 'FAILED')"
 exit "$fail"

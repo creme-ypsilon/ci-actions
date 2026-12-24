@@ -24,7 +24,11 @@ rules:
     patterns:
       - pattern: '<$EL dangerouslySetInnerHTML={{ __html: $X }} />'
       - pattern-not: '<$EL dangerouslySetInnerHTML={{ __html: "..." }} />'
-      - pattern-not: '<$EL dangerouslySetInnerHTML={{ __html: `...` }} />'
+      # a template with no ${…} in it is a literal; one that interpolates is the danger itself
+      - pattern-not:
+          patterns:
+            - pattern: '<$EL dangerouslySetInnerHTML={{ __html: `...` }} />'
+            - pattern-not: '<$EL dangerouslySetInnerHTML={{ __html: `...${$Y}...` }} />'
       - pattern-not: '<$EL dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(...) }} />'
       - pattern-not: '<$EL dangerouslySetInnerHTML={{ __html: $S.sanitize(...) }} />'
 
@@ -39,10 +43,16 @@ rules:
           - pattern: eval($X)
           - pattern: new Function(..., $X)
       - pattern-not: eval("...")
-      - pattern-not: eval(`...`)
+      - pattern-not:
+          patterns:
+            - pattern: eval(`...`)
+            - pattern-not: eval(`...${$Y}...`)
       - pattern-not: new Function("...")
       - pattern-not: new Function(..., "...")
-      - pattern-not: new Function(..., `...`)
+      - pattern-not:
+          patterns:
+            - pattern: new Function(..., `...`)
+            - pattern-not: new Function(..., `...${$Y}...`)
 
   # ---- CWE-78: child_process exec/spawn with a non-literal command ----
   - id: ts-child-process-dynamic
@@ -67,6 +77,33 @@ rules:
       - pattern-not: $CP.execSync("...", ...)
       - pattern-not: $CP.spawn("...", ...)
       - pattern-not: $CP.spawnSync("...", ...)
+      - pattern-not: $CP.$RUN(process.execPath, ...)
+
+  # The same sink called by name: `import { execSync } from 'node:child_process'`, or its require form.
+  # The import is what tells it from any other exec(), so it needs no receiver test.
+  - id: ts-child-process-named-import
+    languages: [typescript, javascript]
+    severity: WARNING
+    message: "child_process exec/spawn with a non-literal command — possible command injection (CWE-78)."
+    metadata: { checkId: ts-child-process, cwe: "CWE-78", tier: T1 }
+    patterns:
+      - pattern-either:
+          - pattern-inside: |
+              import { ..., $RUN, ... } from 'child_process';
+              ...
+          - pattern-inside: |
+              import { ..., $RUN, ... } from 'node:child_process';
+              ...
+          - pattern-inside: |
+              const { ..., $RUN, ... } = require('child_process');
+              ...
+          - pattern-inside: |
+              const { ..., $RUN, ... } = require('node:child_process');
+              ...
+      - pattern: $RUN($CMD, ...)
+      - metavariable-regex: { metavariable: $RUN, regex: '^(exec|execSync|spawn|spawnSync)$' }
+      - pattern-not: $RUN("...", ...)
+      - pattern-not: $RUN(process.execPath, ...)
 
   # ---- CWE-200: a secret/key baked into a PUBLIC_/EXPO_PUBLIC_ (client/app-bundle) var ----
   - id: ts-public-env-secret-leak
@@ -137,6 +174,17 @@ rules:
       - pattern: Astro.redirect($U, ...)
       - pattern: Astro.redirect($U)
       - pattern: Response.redirect($U, ...)
+      # an endpoint's or a middleware's own context, whole or taken apart in its parameters
+      - patterns:
+          - pattern: $CTX.redirect($U, ...)
+          - metavariable-regex: { metavariable: $CTX, regex: '^(ctx|context|astro)$' }
+      - patterns:
+          - pattern: redirect($U, ...)
+          - pattern-either:
+              - pattern-inside: '({ ..., redirect, ... }) => { ... }'
+              - pattern-inside: '({ ..., redirect, ... }: $T) => { ... }'
+              - pattern-inside: 'function $F({ ..., redirect, ... }) { ... }'
+              - pattern-inside: 'function $F({ ..., redirect, ... }: $T) { ... }'
 
   # ---- CWE-922: RN — a token/secret written to plaintext AsyncStorage ----
   - id: ts-rn-token-in-asyncstorage
@@ -179,7 +227,7 @@ rules:
     metadata: { checkId: ts-secret-in-log, cwe: "CWE-200", tier: T1 }
     patterns:
       - pattern: console.$LOG(...)
-      - pattern-regex: '\.(MYPOS_PRIVATE_KEY|TURNSTILE_SECRET|[A-Z_]*CONSUMER_SECRET|[A-Z_]*_SECRET|[A-Z_]*PRIVATE_KEY|[A-Z_]*PASSWORD)\b'
+      - pattern-regex: '\.(MYPOS_PRIVATE_KEY|TURNSTILE_SECRET|[A-Z_]*CONSUMER_SECRET|[A-Z0-9_]*_SECRET(?:_KEY)?|[A-Z_]*PRIVATE_KEY|[A-Z_]*PASSWORD)\b'
 
   # ---- CWE-345: a Turnstile/reCAPTCHA TEST sitekey baked into TS/Astro source ----
   - id: ts-turnstile-test-sitekey
@@ -187,8 +235,12 @@ rules:
     severity: WARNING
     message: "A Cloudflare Turnstile TEST sitekey hardcoded — the widget always-passes (CWE-345). Read the real key; fail closed if unset."
     metadata: { checkId: turnstile-test-key, cwe: "CWE-345", tier: T1 }
+    paths:
+      exclude: ["**/tests/**", "**/test/**", "**/__tests__/**", "**/e2e/**", "**/*.test.*", "**/*.spec.*"]   # where a test key belongs
     patterns:
-      - pattern-regex: '0x0{22}'
+      # 0x and 22 zeros is a placeholder; the rest are the keys Cloudflare publishes for tests: site keys
+      # 1x…AA/BB, 2x…AB/BB, 3x…FF (20 zeros), secret keys 1x, 2x, 3x…AA (31 zeros).
+      - pattern-regex: '\b(?:0x0{22}|[1-3]x0{20}(?:AA|AB|BB|FF)|[1-3]x0{31}AA)\b'
 
   # ---- CWE-942: CORS wildcard origin (ADVISORY / T2 — legit for public JSON) ----
   - id: ts-cors-wildcard

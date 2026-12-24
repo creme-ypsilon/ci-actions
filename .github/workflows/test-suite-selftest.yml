@@ -11,6 +11,8 @@ on:
   push:
     branches: [main]
     paths: ['test-suite/**', '.github/workflows/test-suite-selftest.yml']
+  pull_request:
+    paths: ['test-suite/**', '.github/workflows/test-suite-selftest.yml']
   workflow_dispatch: {}
 
 permissions:

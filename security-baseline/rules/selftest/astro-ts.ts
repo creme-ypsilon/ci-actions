@@ -119,3 +119,64 @@ function corsOk(h: Headers) {
   // ok: ts-cors-wildcard
   h.set('Access-Control-Allow-Origin', 'https://www.shop.example');
 }
+
+// ---- an interpolated template is not a literal ----
+function evalTemplates(x: string) {
+  // ruleid: ts-dynamic-code-exec
+  eval(`run(${x})`);
+  // ruleid: ts-dynamic-code-exec
+  const f = new Function('a', `return ${x}`);
+  // ok: ts-dynamic-code-exec
+  eval(`run(1)`);
+  // ok: ts-dynamic-code-exec
+  const g = new Function('a', `return a`);
+  return [f, g];
+}
+
+// ---- child_process by named import ----
+import { execSync, spawn as start } from 'node:child_process';
+import { exec } from './queue';
+function namedImports(host: string) {
+  // ruleid: ts-child-process-named-import
+  execSync(`ping ${host}`);
+  // ok: ts-child-process-named-import
+  execSync('git rev-parse HEAD');
+  // ok: ts-child-process-named-import
+  exec(host);
+  return start;
+}
+
+// ---- ts-secret-in-log, a name that ends in _SECRET_KEY ----
+function logKeys(env: Record<string, string>) {
+  // ruleid: ts-secret-in-log
+  console.log('cfg', env.STRIPE_SECRET_KEY);
+  // ok: ts-secret-in-log
+  console.log('cfg', env.PUBLIC_SITE_KEY);
+}
+
+// ---- open redirect through the context object, or a redirect taken from it ----
+export const GET = async (ctx: any) => {
+  const next = new URL(ctx.request.url).searchParams.get('next');
+  // ruleid: ts-open-redirect
+  return ctx.redirect(next, 302);
+};
+export const POST = async ({ request, redirect }: any) => {
+  const next = new URL(request.url).searchParams.get('next');
+  // ruleid: ts-open-redirect
+  return redirect(next);
+};
+export const PUT = async ({ redirect }: any) => {
+  // ok: ts-open-redirect
+  return redirect('/account');
+};
+
+// ---- Cloudflare's published Turnstile test keys ----
+function testKeys() {
+  // ruleid: ts-turnstile-test-sitekey
+  const a = '1x00000000000000000000AA';
+  // ruleid: ts-turnstile-test-sitekey
+  const b = '2x0000000000000000000000000000000AA';
+  // ok: ts-turnstile-test-sitekey
+  const c = '0x4AAAAAAAsitekey';
+  return [a, b, c];
+}

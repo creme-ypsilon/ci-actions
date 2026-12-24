@@ -8,6 +8,8 @@ on:
   push:
     branches: [main]
     paths: ['seo-aeo/**', '.github/workflows/seo-aeo-selftest.yml']
+  pull_request:
+    paths: ['seo-aeo/**', '.github/workflows/seo-aeo-selftest.yml']
   workflow_dispatch:
     inputs:
       sitemap-url:
@@ -38,6 +40,7 @@ jobs:
   live-smoke:
     runs-on: ubuntu-latest
     needs: engine-selftest
+    if: github.event_name != 'pull_request'   # its target is a secret, which a fork's run has not
     steps:
       - uses: actions/checkout@v7
       # The live target is a repository secret: this repo is public, so no client host is written here,

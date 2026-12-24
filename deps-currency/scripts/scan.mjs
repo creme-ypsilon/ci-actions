@@ -18,20 +18,21 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
-  parseOsv, osvOutcome, filterByFloor, scanUnpinnedActions, resolveFirstPartyOwners, issueDecision,
+  parseOsv, osvOutcome, readFlag, restrictToEcosystems, filterByFloor, scanUnpinnedActions, resolveFirstPartyOwners, issueDecision,
   blockDecision, renderReport, normalizeFloor, safe, repoRelative, annotations, faultAnnotation, capIssueBody,
   SUMMARY_CAP, capSummary,
 } from './engine.mjs';
 
 const env = process.env;
 const WORKDIR = path.resolve(env.WORKING_DIRECTORY || '.');
-const ECOSYSTEMS = (env.ECOSYSTEMS || 'auto').trim().toLowerCase();
+const infra = [];
+const ECOSYSTEMS = (env.ECOSYSTEMS || 'auto').trim().toLowerCase().replace(/\bpackagist\b/g, 'composer');   // osv's own name for it
 const FLOOR = normalizeFloor(env.SEVERITY_FLOOR || 'HIGH');
-const MANAGE_ISSUE = (env.MANAGE_ISSUE || 'true').trim() !== 'false';
-const FAIL_ON_VULN = (env.FAIL_ON_VULN || 'false').trim() === 'true';
+const MANAGE_ISSUE = readFlag('manage-issue', env.MANAGE_ISSUE, true, infra);
+const FAIL_ON_VULN = readFlag('fail-on-vuln', env.FAIL_ON_VULN, false, infra);
 const OSV_BIN = env.OSV_BIN || 'osv-scanner';
 const GH_BIN = env.GH_BIN || 'gh';
-const ISSUE_TITLE = env.ISSUE_TITLE || 'deps-currency: dependency advisories';
+const ISSUE_TITLE = (env.ISSUE_TITLE || '').trim() || 'deps-currency: dependency advisories';   // GitHub trims a title
 
 // The repository root, for `file=` and the Lockfile column, in the real-path space osv-scanner prints
 // its paths in: GITHUB_WORKSPACE need not be real, and left unresolved it holds none of them (v1.29.7).
@@ -67,14 +68,16 @@ function emit(text, fit = false) {
   }
   fs.appendFileSync(summaryFile, block);
 }
-const infra = [];
 
 // `signal` and `error` say a process never finished (a timeout, the output cap): osvOutcome reads
 // them before any output. Without them a timed-out osv-scanner read as `status 1`, its findings exit.
+// The token is for the gh calls alone (gh(), below): every other child gets the environment without it,
+// under either name a job may have exported it by.
+const { GH_TOKEN: _token, GITHUB_TOKEN: _jobToken, ...CHILD_ENV } = env;
 function run(bin, args, opts = {}) {
   const t0 = Date.now();
   try {
-    const r = spawnSync(bin, args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: opts.timeout || 300000, cwd: opts.cwd, ...opts });
+    const r = spawnSync(bin, args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: opts.timeout || 300000, cwd: opts.cwd, env: CHILD_ENV, ...opts });
     if (r.error && r.error.code === 'ENOENT') return { missing: true, status: 127, signal: '', error: '', ms: 0, stdout: '', stderr: '' };
     return {
       missing: false, status: r.status == null ? 1 : r.status, signal: r.signal || '', ms: Date.now() - t0,
@@ -122,7 +125,7 @@ function resolveEcosystems() {
   const present = [];
   for (const eco of requested) {
     const names = LOCK_NAMES[eco];
-    if (!names) { infra.push(`unknown ecosystem '${safe(eco, 24)}' — ignored (known: npm, composer)`); continue; }
+    if (!names) { infra.push(`unknown ecosystem '${safe(eco, 24)}', known: npm, composer — so advisories of every ecosystem count`); continue; }
     const locks = findLockfiles(WORKDIR, new Set(names));
     if (locks.length) { ecosystems.push(eco); present.push(...locks); for (const n of names) wantNames.add(n); }
     else if (ECOSYSTEMS !== 'auto') infra.push(`ecosystem '${eco}' requested but no lockfile found (${names.join(', ')})`);
@@ -151,16 +154,28 @@ function runOsv(lockfiles) {
 }
 
 // ---------- unpinned GH actions consuming secrets (over .github/workflows) ----------
-function loadWorkflows() {
-  const dir = path.join(WORKDIR, '.github', 'workflows');
+// GitHub runs only the workflows at the repository root, so they are read from the workspace, whatever
+// working-directory is. A workspace with none (a checkout with `path:`) or one that does not hold the
+// working directory (a local run) is not the repository's root: the working directory's own are read.
+// { files, unread }: `unread` says why something that is there could not be read, '' when all was.
+function loadWorkflows(workdir) {
+  const inside = workdir === WORKSPACE || repoRelative(workdir, { workspace: WORKSPACE }) !== '';
+  const at = (root) => path.join(root, '.github', 'workflows');
+  const dir = inside && fs.existsSync(at(WORKSPACE)) ? at(WORKSPACE) : at(workdir);
   let entries = [];
-  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; }
-  const out = [];
+  let unread = '';
+  const failed = (name, e) => { unread = unread || `could not read ${name}: ${(e && e.message) || e}`; };
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) {
+    if (e.code !== 'ENOENT') failed(repoRelative(dir, { workspace: WORKSPACE }) || '.github/workflows', e);
+  }
+  const files = [];
   for (const e of entries) {
     if (!e.isFile() || !/\.(ya?ml)$/i.test(e.name)) continue;
-    try { out.push({ path: path.join('.github/workflows', e.name), text: fs.readFileSync(path.join(dir, e.name), 'utf8') }); } catch { /* ignore */ }
+    const file = path.join(dir, e.name);
+    const name = repoRelative(file, { workspace: WORKSPACE }) || path.join('.github/workflows', e.name);
+    try { files.push({ path: name, text: fs.readFileSync(file, 'utf8') }); } catch (err) { failed(name, err); }
   }
-  return out;
+  return { files, unread };
 }
 
 // ---------- issue lifecycle (gh CLI; mirrors linkcheck) ----------
@@ -168,21 +183,23 @@ function loadWorkflows() {
 // Why a gh call failed: its stderr, flattened and capped, or its exit status when it printed none. A
 // workflow without `issues: write` gets GitHub's 403, "Resource not accessible by integration".
 const ghFailure = (r) => safe(r.stderr.trim(), 120) || `exit ${r.status}`;
-// The open tracking issue: { num } (null when none is open), or { error } when the lookup failed —
-// gh refused, or printed something other than a JSON list.
-function findOpenIssue(repo) {
-  const r = run(GH_BIN, ['issue', 'list', '-R', repo, '--state', 'open', '--search', `${ISSUE_TITLE} in:title`, '--json', 'number,title'], { timeout: 60000 });
+const gh = (...args) => run(GH_BIN, args, { timeout: 60000, env });
+// The open tracking issues: { nums } ([] when none is open), or { error } when the lookup failed — gh
+// refused, or printed something other than a JSON list. The search is tokenised and case-insensitive,
+// so only an exact title counts, and gh's default of 30 results could cut it off behind near-matches.
+function findOpenIssues(repo) {
+  const r = gh('issue', 'list', '-R', repo, '--state', 'open', '--search', `${ISSUE_TITLE} in:title`, '--limit', '1000', '--json', 'number,title');
   if (r.status !== 0) return { error: ghFailure(r) };
   let list; try { list = JSON.parse(r.stdout); } catch { /* not JSON — a failed lookup, below */ }
   if (!Array.isArray(list)) return { error: 'gh printed no JSON list' };
-  const hit = list.find((i) => i.title === ISSUE_TITLE);
-  return { num: hit ? hit.number : null };
+  return { nums: list.filter((i) => i.title === ISSUE_TITLE).map((i) => i.number) };
 }
-function manageIssue(decision, body, osvReason = '') {
+// `blind` = { what, reason }: what this sweep could not look at, for a decision on hold.
+function manageIssue(decision, body, blind) {
   const repo = env.GITHUB_REPOSITORY;
   if (!repo) { infra.push('GITHUB_REPOSITORY unset — issue management skipped'); return; }
   if (!have(GH_BIN)) { infra.push('gh CLI not available — issue management skipped'); return; }
-  const found = findOpenIssue(repo);
+  const found = findOpenIssues(repo);
   // A failed lookup leaves the issue as it is, on both paths. A clean sweep cannot close an issue
   // whose number it did not get. A dirty one could still open one, and does not: with an issue
   // already open that is a duplicate, and a lookup that keeps failing would open another on every
@@ -191,28 +208,28 @@ function manageIssue(decision, body, osvReason = '') {
   // Until v1.19.2 a failed lookup read as "none open": a clean sweep left the issue open without a
   // word, and a dirty one went on to `gh issue create`. linkcheck already stops here: its lookup runs
   // under `bash -eo pipefail`, so a failed `gh issue list` ends the step before it creates or closes.
-  // A sweep on hold (osv-scanner could not look) would only have commented on an open issue.
+  // A sweep on hold (no verdict) would only have commented on an open issue.
   const untouched = { open: 'nothing opened or updated', close: 'nothing closed', hold: 'nothing commented' }[decision.action];
   if (found.error) { infra.push(`failed to look up the tracking issue: ${found.error} — ${untouched}`); return; }
-  const num = found.num;
+  const [num] = found.nums;   // of several with the title, the first is updated; a clean sweep closes them all
   const stamp = new Date().toISOString().slice(0, 10);
-  if (decision.action === 'hold') {   // osv-scanner could not look: no verdict, so neither open nor close
-    if (!num) { infra.push('no tracking issue opened — osv-scanner could not look, so this sweep has no verdict'); return; }
-    const note = `No verdict as of ${stamp}: osv-scanner could not look — ${safe(osvReason, 200)}. This sweep neither updates nor closes this issue; it stays open until a sweep that looked comes back clean.\n\nRun: ${runUrl}`;
-    const r = run(GH_BIN, ['issue', 'comment', String(num), '-R', repo, '--body', note], { timeout: 60000 });
-    infra.push(r.status === 0 ? `tracking issue #${num} left open, with a comment — osv-scanner could not look, so this sweep has no verdict` : `tracking issue #${num} left open — osv-scanner could not look; the comment failed: ${ghFailure(r)}`);
+  if (decision.action === 'hold') {   // something could not be looked at: no verdict, so neither open nor close
+    if (!num) { infra.push(`no tracking issue opened — ${blind.what}, so this sweep has no verdict`); return; }
+    const note = `No verdict as of ${stamp}: ${blind.what} — ${safe(blind.reason, 200)}. This sweep neither updates nor closes this issue; it stays open until a sweep that looked comes back clean.\n\nRun: ${runUrl}`;
+    const r = gh('issue', 'comment', String(num), '-R', repo, '--body', note);
+    infra.push(r.status === 0 ? `tracking issue #${num} left open, with a comment — ${blind.what}, so this sweep has no verdict` : `tracking issue #${num} left open — ${blind.what}; the comment failed: ${ghFailure(r)}`);
     return;
   }
   if (decision.action === 'open') {
     // Capped under GitHub's 65,536 characters: whole rows, most severe first, then a note (capIssueBody).
     const issueBody = capIssueBody(`Scheduled dependency-currency sweep found advisories on **${repo}** (${stamp}).\n\nRun: ${runUrl}\n\nThis issue auto-closes when the next scheduled run is clean.\n\n`, body, runUrl);
-    if (num) { const r = run(GH_BIN, ['issue', 'comment', String(num), '-R', repo, '--body', issueBody], { timeout: 60000 }); infra.push(r.status === 0 ? `updated tracking issue #${num}` : `failed to update tracking issue #${num}: ${ghFailure(r)}`); }
-    else { const r = run(GH_BIN, ['issue', 'create', '-R', repo, '--title', ISSUE_TITLE, '--body', issueBody], { timeout: 60000 }); infra.push(r.status === 0 ? 'opened tracking issue' : `failed to open tracking issue: ${ghFailure(r)}`); }
+    if (num) { const r = gh('issue', 'comment', String(num), '-R', repo, '--body', issueBody); infra.push(r.status === 0 ? `updated tracking issue #${num}` : `failed to update tracking issue #${num}: ${ghFailure(r)}`); }
+    else { const r = gh('issue', 'create', '-R', repo, '--title', ISSUE_TITLE, '--body', issueBody); infra.push(r.status === 0 ? 'opened tracking issue' : `failed to open tracking issue: ${ghFailure(r)}`); }
   } else if (decision.action === 'close') {
-    if (num) {
-      run(GH_BIN, ['issue', 'comment', String(num), '-R', repo, '--body', `Resolved — the scheduled deps-currency sweep is clean (0 advisories at/above floor **${FLOOR}**) as of ${stamp}.`], { timeout: 60000 });
-      const r = run(GH_BIN, ['issue', 'close', String(num), '-R', repo], { timeout: 60000 });
-      infra.push(r.status === 0 ? `closed tracking issue #${num} — the sweep is clean` : `failed to close issue #${num}: ${ghFailure(r)}`);
+    for (const n of found.nums) {
+      gh('issue', 'comment', String(n), '-R', repo, '--body', `Resolved — the scheduled deps-currency sweep is clean (0 advisories at/above floor **${FLOOR}**) as of ${stamp}.`);
+      const r = gh('issue', 'close', String(n), '-R', repo);
+      infra.push(r.status === 0 ? `closed tracking issue #${n} — the sweep is clean` : `failed to close issue #${n}: ${ghFailure(r)}`);
     }
   }
 }
@@ -242,7 +259,8 @@ process.on('uncaughtException', (e) => {
   // Each at/above-floor advisory carries its lockfile relative to the workspace (`file`; '' outside
   // it), so the report's Lockfile column and the annotation's `file=` name the same path.
   const workdir = realPath(WORKDIR);   // WORKSPACE's real-path space, for a source named relative to it
-  const floorFindings = filterByFloor(findings, FLOOR).map((f) => ({ ...f, file: repoRelative(f.source, { workdir, workspace: WORKSPACE }) }));
+  const { kept, leftOut } = restrictToEcosystems(findings, ECOSYSTEMS);
+  const floorFindings = filterByFloor(kept, FLOOR).map((f) => ({ ...f, file: repoRelative(f.source, { workdir, workspace: WORKSPACE }) }));
   // FIRST-PARTY owner set for the unpinned-action scan — NOT just the caller's owner. This read
   // `GITHUB_REPOSITORY.split('/')[0]` until the 2026-08 ownership split (callers moved to the org
   // `creme-ypsilon`, `mvalasis/ci-actions` stayed put), after which every one of our OWN
@@ -260,23 +278,26 @@ process.on('uncaughtException', (e) => {
     actionRepo: env.ACTION_REPOSITORY || env.GITHUB_ACTION_REPOSITORY, // (b) e.g. creme-ypsilon/ci-actions — '' on a local `./` ref
     extraOwners: env.FIRST_PARTY_OWNERS,        // (c) `first-party-owners` input, space/comma separated
   });
-  const unpinned = scanUnpinnedActions(loadWorkflows(), firstParty);
+  const workflows = loadWorkflows(workdir);
+  const unpinned = scanUnpinnedActions(workflows.files, firstParty);
+  if (workflows.unread) infra.push(`${workflows.unread} — the unpinned-action scan is incomplete`);
 
   const report = renderReport(floorFindings, unpinned, {
     floor: FLOOR, ecosystems, lockfiles, totalFindings: findings.length, firstPartyOwners: firstParty, looked,
+    leftOut: leftOut.length ? { total: leftOut.length, atFloor: filterByFloor(leftOut, FLOOR).length, spec: ECOSYSTEMS } : null,
   });
 
   const lines = [report];
   if (infra.length) { lines.push('', '### ℹ️ scanner notes'); for (const m of infra) lines.push(`- ${safe(m, 240)}`); }
 
-  const decision = issueDecision(floorFindings, unpinned, { looked });
+  const decision = issueDecision(floorFindings, unpinned, { looked, workflowsRead: !workflows.unread });
   const blocked = blockDecision(floorFindings, { failOnVuln: FAIL_ON_VULN });
   // A sweep that could not look is a tool FAULT, under the crash guard's rule: exit 1 only under
   // fail-on-vuln, so our failure never blocks a report-mode caller and never passes an enforcing one.
   const faulted = !looked && FAIL_ON_VULN;
 
   lines.push('');
-  lines.push(`**at/above floor: ${looked ? floorFindings.length : 'unknown — osv-scanner could not look'} · unpinned-action advisories: ${unpinned.length}**`);
+  lines.push(`**at/above floor: ${looked ? floorFindings.length : 'unknown — osv-scanner could not look'} · unpinned-action advisories: ${unpinned.length}${workflows.unread ? ' (incomplete — workflow files could not be read)' : ''}**`);
   if (faulted) lines.push('FAULT — osv-scanner could not look, so the dependency tree was not audited. No verdict: a tool fault in deps-currency, not a finding about this repository.');
   else if (!looked) lines.push('report-only — osv-scanner could not look, so the dependency tree was not audited: no verdict. Under `fail-on-vuln: true` this run would FAULT.');
   else if (blocked) lines.push(`BLOCKED — ${floorFindings.length} dependency advisory(ies) at/above floor **${FLOOR}** with \`fail-on-vuln: true\`. Bump/remove the package(s), or lower the floor / document the exposure.`);
@@ -287,7 +308,7 @@ process.on('uncaughtException', (e) => {
 
   if (MANAGE_ISSUE) {
     const mark = infra.length;
-    try { manageIssue(decision, report, osv.reason); } catch (e) { /* issue mgmt must never fail the run by itself */ emit(`\n- ℹ️ issue management error (non-fatal): ${safe(String((e && e.message) || e), 160)}`); }
+    try { manageIssue(decision, report, looked ? { what: 'the workflow files could not be read', reason: workflows.unread } : { what: 'osv-scanner could not look', reason: osv.reason }); } catch (e) { /* issue mgmt must never fail the run by itself */ emit(`\n- ℹ️ issue management error (non-fatal): ${safe(String((e && e.message) || e), 160)}`); }
     // manageIssue reports into `infra`, but the scanner notes above were rendered before it ran. Until
     // v1.18.1 its outcome reached neither the log nor the summary, so a caller without `issues: write`
     // got a green run, no tracking issue, and nothing saying the open failed.

@@ -3,7 +3,7 @@
 
 Usage:
     crawl-floor.py decide --pages N --baseline FILE [--fraction F] [--min-history K]
-    crawl-floor.py record --pages N --baseline FILE [--keep K]
+    crawl-floor.py record --pages N --baseline FILE [--fraction F] [--keep K]
 
 `decide` prints ONE decision token on stdout — ok | collapsed | no-baseline |
 unreadable — plus a human line on stderr, and always exits 0. It is a
@@ -11,7 +11,8 @@ DECISION, not a gate: action.yml owns what to do with it.
 
 `record` appends N to the history and keeps the last K. Only ever called for a
 run that produced a real verdict on a non-collapsed crawl, so a collapsed run
-can never poison the median it is judged against.
+can never poison the median it is judged against. At `--fraction 0` it starts the
+history over from N instead: the reset for a site that shrank for good.
 
 WHY THIS EXISTS (2026-09-06, from creme-ypsilon/shop-astro run 33382684973)
 ------------------------------------------------------------------------------
@@ -47,7 +48,9 @@ switched off, and the protection is worth nothing then. Each of those states
 prints its own line so "not judged" never renders as "healthy".
 
 It measures COLLAPSE, not decay: the median moves with the site, so a site that
-genuinely shrinks over weeks re-baselines instead of alarming forever.
+shrinks over weeks re-baselines by itself. It cannot tell one that HALVES at once
+from a truncated crawl: every later run is `collapsed`, none is recorded, and the
+median never moves. That one needs a person to say so, by one run at fraction 0.
 
 The specific 2026-08-31 trigger was never recovered — the retained logs carry
 the counts but not the sitemap body, and there was no deploy in the window. That
@@ -72,6 +75,33 @@ DEFAULT_MIN_HISTORY = 3
 # Keep a quarter of a year of weekly runs. Long enough that one bad-but-passing
 # week cannot swing the median, short enough to track a growing site.
 DEFAULT_KEEP = 13
+
+
+def read_fraction(raw):
+    """(the fraction to judge by, what to say about it). `nan` and a negative one would pass
+    every crawl and one above 1 fault them all: anything but 0 to 1 is the default."""
+    try:
+        f = float(raw)
+    except ValueError:
+        f = -1.0
+    if 0 <= f <= 1:
+        return f, ""
+    return DEFAULT_FRACTION, (f"crawl-floor-fraction is {raw!r}, not a number from 0 to 1 — "
+                              f"using {DEFAULT_FRACTION}")
+
+
+def read_min_history(raw):
+    """(the good runs it takes to arm the floor, what to say about it). More than the history
+    keeps would never arm it."""
+    try:
+        n = max(int(raw), 1)
+    except ValueError:
+        return DEFAULT_MIN_HISTORY, (f"crawl-floor-min-history is {raw!r}, not a whole number — "
+                                     f"using {DEFAULT_MIN_HISTORY}")
+    if n > DEFAULT_KEEP:
+        return DEFAULT_KEEP, (f"crawl-floor-min-history is {raw!r}, more than the {DEFAULT_KEEP} "
+                              f"runs the history keeps — using {DEFAULT_KEEP}")
+    return n, ""
 
 
 def _median(xs):
@@ -132,9 +162,12 @@ def decide(pages, history, state, fraction=DEFAULT_FRACTION,
 
 def cmd_decide(args):
     hist, state = load_history(args.baseline)
-    decision, why = decide(args.pages, hist, state,
-                           fraction=args.fraction, min_history=args.min_history)
-    print(f"crawl-floor: {decision} — {why}", file=sys.stderr)
+    (fraction, odd_f), (min_history, odd_m) = (read_fraction(args.fraction),
+                                               read_min_history(args.min_history))
+    decision, why = decide(args.pages, hist, state, fraction=fraction, min_history=min_history)
+    for line in (f"{decision} — {why}", odd_f, odd_m):
+        if line:
+            print(f"crawl-floor: {line}", file=sys.stderr)
     print(decision)
     return 0
 
@@ -146,6 +179,9 @@ def cmd_record(args):
         # is permanently disarmed by one corrupt write with nothing to clear it.
         print("crawl-floor: baseline was unreadable — starting a fresh history",
               file=sys.stderr)
+        hist = []
+    if read_fraction(args.fraction)[0] == 0:
+        print("crawl-floor: fraction 0 — the history starts over from this run", file=sys.stderr)
         hist = []
     hist.append(args.pages)
     hist = hist[-args.keep:]
@@ -163,13 +199,15 @@ def main():
     d = sub.add_parser("decide")
     d.add_argument("--pages", type=int, required=True)
     d.add_argument("--baseline", required=True)
-    d.add_argument("--fraction", type=float, default=DEFAULT_FRACTION)
-    d.add_argument("--min-history", type=int, default=DEFAULT_MIN_HISTORY)
+    # Text, not type=float: argparse exits 2 on a value it cannot convert, and says nothing here.
+    d.add_argument("--fraction", default=str(DEFAULT_FRACTION))
+    d.add_argument("--min-history", default=str(DEFAULT_MIN_HISTORY))
     d.set_defaults(fn=cmd_decide)
 
     r = sub.add_parser("record")
     r.add_argument("--pages", type=int, required=True)
     r.add_argument("--baseline", required=True)
+    r.add_argument("--fraction", default=str(DEFAULT_FRACTION))
     r.add_argument("--keep", type=int, default=DEFAULT_KEEP)
     r.set_defaults(fn=cmd_record)
 

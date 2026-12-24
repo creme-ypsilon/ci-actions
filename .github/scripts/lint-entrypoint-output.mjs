@@ -125,8 +125,9 @@ const PRAGMA = /\/\/\s*lint-allow-raw-output:\s*\S/;
 // the intended exit code and the intended diagnostic.
 //
 // THE RULE: a top-level crash-guard registration must not be preceded by a
-// top-level statement that can terminate the process — a direct `process.exit(`
-// or an invoked top-level IIFE. Deliberately strict: hoisting the guard to the
+// top-level statement that can terminate the process — a direct `process.exit(`,
+// an invoked top-level IIFE, or a call (`main();`, `await main()`) of a function
+// declared in the file that reaches a `process.exit(`. Deliberately strict: hoisting the guard to the
 // top is always free and always correct, so there is no shape worth excusing and
 // no dataflow analysis needed. The five sibling entrypoints register via
 // `(async () => {…})().catch(…)`, which is ordering-immune and never trips this.
@@ -176,13 +177,37 @@ function iifeInvocations(code, d) {
   return ends;
 }
 
+// Top-level calls of a function this file declares, where the function holds a `process.exit(` or calls
+// another that does: `main();` runs to its exit before a guard below it is ever registered.
+function exitingCalls(code, d) {
+  const bodies = new Map();
+  const decl = /\b(?:function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(|(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\b\s*)?(?:function\b|\(|[A-Za-z_$][\w$]*\s*=>))/g;
+  let m;
+  while ((m = decl.exec(code)) !== null) {
+    if (d[m.index] !== 0) continue;
+    let open = m.index;
+    while (open < code.length && !(code[open] === '{' && d[open] === 0) && !(code[open] === ';' && d[open] === 0)) open++;
+    let close = open + 1;
+    while (close < code.length && d[close] > 0) close++;
+    bodies.set(m[1] || m[2], [open, close]);
+  }
+  const callOf = (names) => new RegExp(`(?<![\\w$.])(?:${names.map((n) => n.replace(/\$/g, '\\$&')).join('|')})\\s*\\(`, 'g');
+  let exiting = [...bodies].filter(([, [a, b]]) => /\bprocess\s*\.\s*exit\s*\(/.test(code.slice(a, b))).map(([n]) => n);
+  for (let before = 0; exiting.length > before;) {
+    before = exiting.length;
+    exiting = [...bodies].filter(([n, [a, b]]) => exiting.includes(n) || callOf(exiting).test(code.slice(a, b))).map(([n]) => n);
+  }
+  if (!exiting.length) return [];
+  return [...code.matchAll(callOf(exiting))].map((c) => c.index).filter((i) => d[i] === 0 && !/function\s*\*?\s*$/.test(code.slice(0, i)));
+}
+
 export function lintCrashGuardOrder(src, file = '<input>') {
   const code = blankNonCode(src);
   const d = depthMap(code);
   const findings = [];
 
   // Earliest top-level statement that can terminate the process.
-  const terminators = iifeInvocations(code, d);
+  const terminators = [...iifeInvocations(code, d), ...exitingCalls(code, d)];
   const exitRe = /\bprocess\s*\.\s*exit\s*\(/g;
   let m;
   while ((m = exitRe.exec(code)) !== null) {
@@ -286,11 +311,15 @@ export function lintSource(src, file = '<input>') {
 // tightening this regex to guess intent would trade a known limit for a false
 // sense of one.
 const GUARD_PRESENT = {
-  '.mjs': (src) =>
+  '.mjs': (src) => {
+    // Matched in the code alone, so that a commented-out guard is none; the event's name is a string,
+    // which the scrubber blanks, so it is read from the source at the same offset.
+    const code = blankNonCode(src);
     // an explicit process-level handler …
-    /process\s*\.\s*on\s*\(\s*['"](?:uncaughtException|unhandledRejection)['"]/.test(src)
-    // … or the ordering-immune sibling shape: `(async () => {…})().catch(…)`
-    || /\)\s*\(\s*\)\s*\.\s*catch\s*\(/.test(src),
+    return [...code.matchAll(/\bprocess\s*\.\s*on\s*\(/g)].some((m) => /^[^)]*?['"](?:uncaughtException|unhandledRejection)['"]/.test(src.slice(m.index, m.index + 80)))
+      // … or the ordering-immune sibling shape: `(async () => {…})().catch(…)`
+      || /\)\s*\(\s*\)\s*\.\s*catch\s*\(/.test(code);
+  },
   '.py': (src) => {
     // The guard has to wrap the main invocation, so look only BELOW `if __name__`.
     const i = src.search(/^if\s+__name__\s*==/m);

@@ -72,7 +72,9 @@ report() {  # report <title> <lines>
   shown=$(printf '%s\n' "$lines" | sed -n "1,${MAX_ROWS}p")
   more=$((n - MAX_ROWS))
   echo "::error title=latin-urls::$title ($n)" >&2
-  printf '%s\n' "$shown" | sed 's/^/  /' >&2
+  # A product's name comes out of the CMS, and the runner obeys a line that opens with `::error::`,
+  # blanks before it or not, and `##[error]` anywhere in one.
+  printf '%s\n' "$shown" | sed 's/^/  - /; s/##\[/##%5B/g' >&2
   [ "$more" -gt 0 ] && echo "  …and $more more" >&2
   note "### ✗ $title ($n)"
   note ""
@@ -85,11 +87,12 @@ report() {  # report <title> <lines>
 note "## latin-urls"
 note ""
 
+# -H in each `find` below: of a directory that is itself a symlink it otherwise lists nothing.
 if [ "$GREEK_URLS_OK" = "true" ]; then
   note "- src/pages + dist/ audits: **exempt** (greek-urls-ok=true — intentional Greek slugs)"
 else
   if [ -d "$PAGES_DIR" ]; then
-    bad=$(find "$PAGES_DIR" -type d | LC_ALL=C grep -E "$NON_ASCII" || true)
+    bad=$(find -H "$PAGES_DIR" -type d | LC_ALL=C grep -E "$NON_ASCII" || true)
     if [ -n "$bad" ]; then
       report "$PAGES_DIR has non-ASCII directories — page URLs must be Latin-only" "$bad"
     else
@@ -104,7 +107,15 @@ else
     note "- \`$DIST\`: **missing** — run this action after the build step (exit 2, no verdict)"
     finish 2
   fi
-  bad=$(find "$DIST" -type f | grep -v -F -- "$UPLOADS_EXCLUDE" | LC_ALL=C grep -E "$NON_ASCII" || true)
+  files=$(find -H "$DIST" -type f | LC_ALL=C grep -v -F -- "$UPLOADS_EXCLUDE" || true)
+  if [ -z "$files" ]; then
+    echo "::error title=latin-urls FAULT (no verdict)::'$DIST' holds no file to grade: the build wrote nothing there, or this step ran before it. Refusing to grade nothing." >&2
+    note "- \`$DIST\`: **empty** — the build wrote nothing there (exit 2, no verdict)"
+    finish 2
+  fi
+  # The strict set is for PAGES (.html). Another file (`_astro/logo@2x.png`) is a finding only for
+  # what breaks its own URL: a byte that is not printable ASCII, or a %, ? or #.
+  bad=$(LC_ALL=C grep -E "$NON_ASCII" <<<"$files" | LC_ALL=C grep -E '\.html?$|[^ -~]|[%?#]' || true)
   if [ -n "$bad" ]; then
     report "$DIST/ has non-ASCII page paths — they would percent-encode in shared URLs" "$bad"
   else
@@ -113,7 +124,7 @@ else
 fi
 
 if [ -d "$PRODUCTS_DIR" ]; then
-  bad=$(find "$PRODUCTS_DIR" -mindepth 1 -maxdepth 1 -exec basename {} \; 2>/dev/null \
+  bad=$(find -H "$PRODUCTS_DIR" -mindepth 1 -maxdepth 1 -exec basename {} \; 2>/dev/null \
         | LC_ALL=C grep -E '%|[^a-zA-Z0-9._-]' || true)
   if [ -n "$bad" ]; then
     report "$PRODUCTS_DIR has non-ASCII or %-encoded slugs — they would 404 in prod (re-run the pull with the current slugify)" "$bad"

@@ -4,19 +4,25 @@ description: >-
   from the catalogue the actions/cache step restored. A content event (dispatch,
   schedule, manual) always pulls; a push that touched a pull input always pulls;
   otherwise the cached content is used only when its own marker — written by
-  `mode: record` after the last successful pull — is present, young enough, and
-  still describes what is on disk. Every unknown resolves to "pull".
+  `mode: record` after the last successful pull — is present, young enough, still
+  describes what is on disk, and was made by the same pull inputs as this run's
+  commit has. Every unknown resolves to "pull". Needs a checkout with
+  `fetch-depth: 0`: a base commit it cannot see is an unknown.
 
 inputs:
   mode:
-    description: "'decide' → outputs pull=true|false + reason; 'record' → write the marker after a successful pull."
+    description: >-
+      'decide' → outputs pull=true|false + reason; 'record' → write the marker after a
+      successful pull. On a `force-events` event `record` keeps what an older marker
+      says of the pull inputs: that pull may have fetched only the changed items.
     required: true
   paths:
     description: >-
       Newline-separated path globs (GitHub `paths:` syntax: `**` any depth, `*`
       one segment). A push or PR whose changed files match any of them forces a
-      pull — the pull scripts, the transforms they import, the content schema,
-      the lockfile, this workflow.
+      pull, and so does any difference between the matching files and those the
+      cached content was pulled with — the pull scripts, the transforms they
+      import, the content schema, the lockfile, this workflow.
     required: false
     default: ''
   count-paths:

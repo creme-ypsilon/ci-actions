@@ -28,6 +28,7 @@ const EMITTED = new Set([
   'sast-critical', 'secret-pattern', 'secret-verified', 'secrets-history',
   'sca-critical', 'sca-high', 'sca-moderate', 'sca-low',
   'wp-nonce-missing', 'wp-cap-missing', 'wp-sql-unprepared', 'wp-unserialize', 'wp-file-include',
+  'wp-sql-from-request', 'wp-code-exec', 'wp-ssrf', 'wp-tls-verify-off',
   'wp-rest-error-detail', 'wp-rest-error-detail-laundered', 'wp-weak-crypto', 'turnstile-test-key', 'wp-unescaped-output', 'wp-rest-wp-error-detail',
   'ts-dangerous-html', 'ts-eval', 'ts-child-process', 'ts-public-secret-leak', 'ts-ssrf',
   'ts-open-redirect', 'ts-secret-in-log', 'rn-insecure-storage', 'rn-cleartext-http', 'ts-cors-wildcard',
@@ -271,6 +272,10 @@ console.log('\n# rules/gha.yaml — the three-segment `uses:` regex, proven with
     ['github/codeql-action/analyze@v3', false, 'three-segment github/* exempt'],
     ['./security-baseline', false, 'local ./ ref'],
     ['docker://alpine:3', false, 'docker ref'],
+    ['"webfactory/ssh-agent@v0.10.0"', true, 'a double-quoted ref is the same ref (v1.34.0)'],
+    ["'gradle/actions/setup-gradle@v4'", true, 'a single-quoted one too'],
+    [`"cloudflare/wrangler-action@${SHA}"`, false, 'a quoted SHA pin'],
+    ['"actions/checkout@v4"', false, 'a quoted actions/* ref'],
   ];
   for (const [ref, want, why] of cases) check(`${want ? 'flags' : 'ignores'} ${ref} — ${why}`, re.test(ref) === want);
   // gha-script-injection (v1.32.0): github.head_ref, every workflow_dispatch input and every
@@ -286,6 +291,11 @@ console.log('\n# rules/gha.yaml — the three-segment `uses:` regex, proven with
     ['echo "${{ github.head_ref }}"', true, 'github.head_ref, the PR branch name as a top-level context'],
     ['echo "${{ github.event.inputs.version }}"', true, 'a workflow_dispatch input, whatever its name'],
     ['echo "${{ github.event.client_payload.sha }}"', true, 'a repository_dispatch payload field'],
+    ['echo "${{ inputs.tag }}"', true, 'the same dispatch input by its short name, or a workflow_call input (v1.34.0)'],
+    ['echo "${{ github.event.commits[0].message }}"', true, 'an indexed field'],
+    ["echo \"${{ format('{0}', github.event.issue.title) }}\"", true, 'a context inside a function call'],
+    ['echo "${{ steps.x.outputs.tag || github.head_ref }}"', true, 'a context after another operand'],
+    ['echo "${{ steps.x.outputs.inputs_ok }} github.event.issue.title"', false, 'the name outside the expression'],
     ['echo "${{ github.sha }}"', false, 'github.sha is not attacker-controllable'],
     ['echo "${{ github.event_name }}"', false, 'the event name is not'],
     ['echo "${{ github.event.pull_request.number }}"', false, 'a PR number is not'],

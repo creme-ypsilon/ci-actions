@@ -8,9 +8,13 @@ and asserts the protection is REAL on both ends:
 | id | sev | what it catches |
 |---|---|---|
 | `sitekey-real` | **CRITICAL** | `data-sitekey` missing/empty or a known **test/placeholder key** (Turnstile `1x`/`2x`/`3x` force-keys + the `0x000…0` placeholder, reCAPTCHA `6LeIxAcT…` universal test pair, hCaptcha `10000000-ffff-…` test keys; extend via `test-sitekeys`). A test key passes every client — the widget is decorative. |
-| `server-rejects` | **CRITICAL** | the resolved submit endpoint **accepts** (2xx) a tokenless POST or a junk-token POST — the server never calls siteverify (skip-verify). With `expect=` set, a reject **without** the bot-gate's signature is also CRITICAL: the reject came from field validation, so the gate never fired. |
+| `server-rejects` | **CRITICAL** | the resolved submit endpoint **accepts** (2xx) a tokenless POST or a junk-token POST — the server never calls siteverify (skip-verify). With `expect=` set, a reject **without** the bot-gate's signature is also CRITICAL: the reject came from field validation, so the gate never fired. A 2xx JSON body refuses when it says `ok:false`, `success:false` or `error`; where `expect=` is set, a refusing `status` does too (Contact Form 7 answers 200 with `spam` or `validation_failed`). The answer's first 1 MiB is read. |
 | `no-pages-tested` | **CRITICAL** | not one wired page loaded — each answered 401/403/408/425/429, a 5xx or another non-2xx, or its fetch failed — so no sitekey was graded and no endpoint probed. The line names each status, counted (`HTTP 403 ×2, fetch failed ×1`). Until v1.32.5 this run printed PASS and exited 0, even under `fail-on-critical`. When only **some** pages fail to load, each stays a WARN (below) and the rest are tested. |
-| page not loaded | WARN | one page answered 401/403/408/425/429 or a 5xx (a WAF challenge or a transient origin error: set `verify-token` if the site is WAF-fronted), another non-2xx (a moved or missing page: fix the wired URL), or its fetch failed. That page is skipped. |
+| `no-urls-resolved` | **CRITICAL** | `sitemap-url`/`urls` resolved to nothing, or `sitemap-url` yielded no page beside explicit `urls` (those are still checked). The line says why (`HTTP 404`, `not a sitemap`). A sitemap that could not be read (401/403/408/425/429, a 5xx, no answer) beside `urls` is a ⚠️ `sitemap not read` instead. |
+| `config-error` | **CRITICAL** | a `form-endpoints` entry with an option the action does not know (`expext=`) or a selector that does not parse: either one switched a probe, or its `expect`, off in silence. A stray word or a `mode` other than `json`/`form` is a ⚠️. The rest of the run still happens. |
+| child sitemap | WARN | under `### Sitemap`, each child of a sitemap index whose pages are missing from the run, with its reason: an error status, not a sitemap, an index inside an index, or past the first 5 children. |
+| `endpoint-unmatched` | WARN | a `form-endpoints` entry that matched no form on any page checked, so its endpoint was not probed. |
+| page not loaded | WARN | one page answered 401/403/408/425/429 or a 5xx (a WAF challenge or a transient origin error: set `verify-token` if the site is WAF-fronted), another non-2xx (a moved or missing page, a redirect loop, more than 5 redirects: fix the wired URL), or its fetch failed. That page is skipped. |
 | `endpoint-unknown` | WARN | widget form with no `<form action>` and no `form-endpoints` match — probe skipped, add a mapping. Also a matching entry whose endpoint is not a URL (the finding names it). |
 | `no-gated-form` | WARN | a wired page has no widget form and no map match — widget removed / selector drift / wrong URL. |
 | `probe-inconclusive` | WARN | endpoint answered 3xx (PRG ambiguity) or 5xx — verification unconfirmed. |
@@ -35,12 +39,17 @@ Each probe POST carries `Origin: <origin of the page the form is on>` (the
 endpoint's own origin when no page URL parses), as a browser's does, so an
 endpoint that refuses cross-site POSTs before its bot gate (a same-origin check
 on `Origin` / `Sec-Fetch-Site`) still lets the probe reach the gate (v1.32.2).
+When a wired URL redirects, the page is where the redirects land, as in a browser:
+a relative `action`, a mapped path and the `Origin` all resolve from there.
 
 ## Inputs
 
-Mirrors `seo-aeo`: `urls` / `sitemap-url`, `fail-on-critical` (default
-`false` — report-first), `max-urls`, `verify-token` (host-scoped
-`X-Verify-Source`). Plus:
+Mirrors `seo-aeo`: `urls` / `sitemap-url` (neither set: nothing is checked, and a `::warning`
+says so; a `# note` in `urls` is skipped to the end of its line), `fail-on-critical` (default
+`false` — report-first), `max-urls` (your `urls` first, then the sitemap's), `verify-token` (host-scoped
+`X-Verify-Source`, sent over cleartext `http:` only to a host your own `urls`/`sitemap-url`
+spell `http:`). `true`/`false` inputs take any case; any other value, and a `max-urls` that is
+not a whole number of 1 or more, takes the default and is named in the report as a ⚠️. Plus:
 
 - **`submit-probe`** (default `true`) — set `false` only where a live POST has
   no safe rejection path at all; you lose the entire server-side half.
@@ -59,7 +68,8 @@ Mirrors `seo-aeo`: `urls` / `sitemap-url`, `fail-on-critical` (default
   (default: urlencoded).
   `token` names the token field for the junk-token probe (defaults:
   `cf-turnstile-response`/`g-recaptcha-response`/`h-captcha-response` by widget
-  type in form mode, `turnstileToken` in json mode). `expect` is the bot-gate's
+  type in form mode; in json mode `turnstileToken` and, where the form has a static widget, that
+  widget's own field too). `expect` is the bot-gate's
   reject-body signature. `fields` adds static routing fields for handlers that
   check a discriminator (e.g. `formType`) BEFORE the bot gate — form-mode
   probes also auto-include the form's **hidden inputs** for the same reason
@@ -124,6 +134,9 @@ reject without the signature.
 
 ## Self-test
 
+`scripts/net.mjs` (inputs, token scope, redirects, body cap) and `scripts/sitemap.mjs` are byte for byte the
+files in `seo-aeo`; the self-test holds the copies together.
+
 `node scripts/selftest.mjs` — engine fixtures (sitekey classification, map
 parsing, agency-site/shop-site-shaped pages, one form carrying several entries, verdict
 table) plus a local `node:http`
@@ -142,6 +155,11 @@ annotates as `::warning`; an unwritable summary still reaches the log under the 
 setting; and the early exits that run before the first `await` do not crash. 24 targeted mutants
 each turn it red.
 
+**Redirects, the token, inputs.** `/moved` redirects to `/moved/`, whose relative `action` accepts
+everything: it BLOCKS, and the POST and its `Origin` go to the host the page landed on. One port that
+answers TLS and plaintext shows the token on the https hop only. `True`/`TRUE` enforce, `yes` and
+`max-urls: -3` are named.
+
 **Pages that did not load (v1.32.5).** End to end: six pages that each fail to load a different way
 (two 403s, a 429, a 503, a 404, a port nothing listens on) BLOCK under `fail-on-critical` with the one
 CRITICAL `no-pages-tested`, its line counting each status in the order met, every page still its own
@@ -150,6 +168,10 @@ PASS with a ⚠️ each, the loaded page's endpoint still probed; a run where ev
 warning. On the v1.32.4 `check.mjs` the five all-refused assertions go red (it printed PASS, exit 0);
 a mutant that fires on a partial failure turns the some-refused case red, and one that always fires
 turns 18 red.
+
+**Sitemaps and map mistakes.** An index of seven children: the page behind an escaped `&amp;` is
+graded, five children are named with their reason, an empty one is not; a dead `sitemap-url` beside
+`urls` is CRITICAL and the urls are still probed. Each `form-endpoints` mistake above has its own case.
 
 The several-entries fixtures (v1.23.0) include an e2e whose second entry reaches its bot gate only
 with the form's hidden routing field. The v1.22.0 engine turns 13 of their assertions red, and so

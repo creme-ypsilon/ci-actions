@@ -43,13 +43,11 @@ import { inPage } from './ux-page.mjs';
 export const CONSENT_ORDER = ['consent-no-reject', 'consent-reject-smaller', 'consent-prechecked'];
 
 const SCAN = (H, a) => {
-  const { norm, rendered, selectorOf, textOf } = H;
+  const { norm, strip, rendered, selectorOf, textOf, REJECT, COOKIEISH } = H;
   const findings = [];
   const notes = [];
   const stats = { banner: 0, accept: 0, reject: 0, checkboxes: 0 };
-  const strip = (s) => norm(s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
   const ACCEPT = /(?<![\p{L}\p{N}])(accept|agree|allow|ok|okay|got it|αποδοχ\p{L}*|αποδεχ\p{L}*|συμφων\p{L}*)(?![\p{L}\p{N}])/u;
-  const REJECT = /(?<![\p{L}\p{N}])(reject|decline|deny|refuse|necessary only|essential only|only necessary|only essential|necessary cookies only|do not accept|don't accept|dont accept|απορρι\p{L}*|μονο απαραιτητ\p{L}*)(?![\p{L}\p{N}])/u;
   const ALWAYS_ON = /necessary|essential|required|strictly|απαραιτητ|αναγκαι/;
   const ALWAYS_ACTIVE = /(?<![\p{L}\p{N}])always (active|on)(?![\p{L}\p{N}])/u;
   const LOCKED = '[class*="always-active" i]';
@@ -80,7 +78,6 @@ const SCAN = (H, a) => {
     });
     // A banner offers accept AND reject; a candidate that offers only accept counts as one only if it talks
     // about cookies/consent/privacy — else a fixed "Allow notifications" widget would be judged as a banner.
-    const COOKIEISH = /cookie|consent|privacy|gdpr|ccpa|tracking|analytics|ιδιωτικ|απορρητ|συναινεσ/;
     const kinds = (el) => [...el.querySelectorAll(CONTROLS)].filter(rendered).map(kind);
     const both = cands.filter((el) => { const k = kinds(el); return k.includes('accept') && k.includes('reject'); });
     const accOnly = cands.filter((el) => kinds(el).includes('accept') && COOKIEISH.test(strip(`${textOf(el, false)} ${el.id} ${el.getAttribute('class') || ''}`)));

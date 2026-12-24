@@ -25,14 +25,32 @@ jobs:
 
 | input | default | notes |
 |---|---|---|
-| `urls` / `sitemap-url` | — | the pages to audit (one required) |
+| `urls` / `sitemap-url` | — | the pages to audit: either, or both (§Which pages are audited); neither is a skip, with a warning annotation |
 | `standard` | `WCAG2AA` | or `WCAG2AAA` |
 | `runner` | `axe htmlcs` | pa11y runners |
-| `fail-on-violations` | `false` | `true` = hard BLOCK |
+| `fail-on-violations` | `false` | `true` = hard BLOCK, `true` and `false` in any case; any other value is report-only and the run says so |
 | `grade-behind-dialog` | `report` | `report`, `block` or `off` (§The page behind a dialog) |
-| `max-urls` | `25` | cap: a whole number, `0` audits nothing; anything else is reported as a fault (v1.29.10) |
+| `max-urls` | `25` | cap, `urls` before the sitemap's: a whole number, `0` audits nothing; anything else is reported as a fault (v1.29.10) |
 
 Rollout: start `fail-on-violations: false` (surface the backlog), fix it, then flip to `true`.
+
+## Which pages are audited
+
+- **`urls` first, in the order given, then the sitemap's, sorted**, each once. A `# note` in `urls` is
+  skipped to the end of its line. `max-urls` cuts the end of that list, so a sitemap never crowds out
+  a page you named, and when it cuts anything the summary says so: `URLs: 25 of 312 audited`.
+- **The sitemap is read by `linkcheck/scripts/sitemap-urls.py`**, the expander `linkcheck` uses: an
+  index is expanded to its pages, redirects are followed, and CDATA, `&amp;` and gzip are read. A body
+  with a DOCTYPE, or one that is no sitemap by its `Content-Type` nor by its first element, gives nothing.
+- **A `sitemap-url` that gives no page is a fault** (`a11y-audit crashed`, exit
+  `fail-on-violations ? 1 : 0`), beside explicit `urls` too. When only some files of an index could
+  not be read, their number is in the summary and each is named in the log with the reason.
+- **A page that answers HTTP 400 or over is not audited.** The status is the one Chromium got for the
+  document it ended on (after redirects, and after a challenge that reloads into the page), never a
+  separate request a WAF could refuse. The summary names each: `the page answered HTTP 404, so it was
+  not audited`. That, like a page that could not be loaded, is a fault and never "WCAG errors
+  found"; beside real violations on other pages it is listed apart and their verdict stands. A
+  status Chromium does not give is unknown and changes nothing.
 
 ## The page behind a dialog (v1.30.0)
 
@@ -55,7 +73,7 @@ is a note, never a verdict. It costs one more page load per URL.
 
 - **Every package from a vendored lockfile** (v1.22.0). `scripts/install.sh` copies
   `package.json` and `package-lock.json` into a private dir under `$RUNNER_TEMP` and runs `npm ci
-  --omit=dev --ignore-scripts --no-audit --no-fund` there: pa11y-ci 5.0.0 and the 95 packages
+  --omit=dev --ignore-scripts --no-audit --no-fund` there: pa11y-ci 5.0.0 and the 100 packages
   it pulls install at the lock's versions, each tarball checked against its sha512 integrity,
   and no lifecycle script runs (puppeteer's postinstall, the only one, would download a browser
   of its own). The audit step gets a bin dir that holds `pa11y-ci` alone on its `PATH`; nothing
@@ -82,14 +100,20 @@ is a note, never a verdict. It costs one more page load per URL.
   its `advisories` job runs this repo's own `deps-currency` over the lock, failing on an advisory
   of any severity. `osv-scanner.toml` beside the lock carries the reviewed exceptions, each with a
   reason and an `ignoreUntil` at most 100 days out (`selftest-pins.sh` fails an entry without
-  them), so an exception is looked at again when it expires. Today: none, so the file is gone;
-  add it back beside the lock with the first exception.
+  them), so an exception is looked at again when it expires. Today: the six domutils advisories of 2026-12-22,
+  fixed only in 4.1.0. That release drops `isTag`, which css-select 5 calls, so every cheerio query
+  throws under it (measured), and no release of cheerio or cheerio-select takes domutils 4. pa11y-ci
+  queries with cheerio only under `--sitemap`, which `audit.sh` never passes. The file goes with its
+  last entry.
 - **An advisory with a fix outside its parent's range: `overrides`, not an exception** (v1.25.1).
   When the fixed release exists but no release of the parent depends on it, `package.json`'s
   `overrides` lifts the package to it, at an exact version like every dependency here
   (`selftest-pins.sh` fails a range, or an override the lock does not install at that version), and
   the lock is regenerated the usual way (below); an `osv-scanner.toml` exception is for an advisory
-  with no fixed release. Today: none.
+  with no fixed release, or none its parent works with. Today: css-what 8.1.0 and parse5 8.1.1, both
+  ESM-only, which their CommonJS parents load with `require` on the Node this action already needs
+  (below), and globby 11.1.0. Measured against css-what 6.2.2 and parse5 7.3.0: the same selector ASTs
+  and the same cheerio results over 28 selectors, on an HTML and an XML document.
 - **Node 22.13 or later** (v1.30.1). pa11y 10 and puppeteer 25 declare `^22.13.0 || >=24`, and
   puppeteer 25 is ESM-only, which pa11y loads with `require`. `ubuntu-latest` has Node 22; a caller
   that runs `setup-node` with an older version before this action gets `a11y-audit crashed`.
@@ -104,9 +128,10 @@ is a note, never a verdict. It costs one more page load per URL.
   axe violations + HTML_CodeSniffer errors still block. Per DISCIPLINES.md: mechanical → hard
   gate, judgment → advisory.
 - **`verify-token` scope.** The token (`X-Verify-Source`) is injected via pa11y-ci's
-  `defaults.headers`, which pa11y@9 applies with **first-request-only** Puppeteer request
+  `defaults.headers`, which pa11y@10 applies with **first-request-only** Puppeteer request
   interception — *not* `setExtraHTTPHeaders`. So it rides only the **navigation request** to
-  each audited URL (and the sitemap fetch, which uses no `-L`), never a subresource or a
+  each audited URL (and the sitemap fetch, which follows redirects hop by hop and sends the token
+  to the sitemap's own host and its subdomains only), never a subresource or a
   fetch, first- or third-party (fonts/CDNs/analytics), and never a redirect target. It's still
   a secret sent to the audited origin: point the action only at first-party origins you trust,
   and prefer an origin-bound / IP-allowlisted WAF rule over a portable bearer token. The
@@ -123,9 +148,10 @@ is a note, never a verdict. It costs one more page load per URL.
 - **`verify-token` on the runner** (v1.15.1). The token never appears in a process's argv,
   in the environment `pa11y-ci`, Chromium and their npm dependencies inherit, or in a file
   another user can read. `audit.sh` writes everything into a private `mktemp -d` dir (0700),
-  which the crash guard's EXIT handler removes on every path: the sitemap `curl` reads the
-  header from a mode-600 file there (`-H @file`), the pa11y-ci config (which carries the
-  token) is written there under `umask 077`, and `export -n VERIFY_TOKEN` follows. Before
+  which the crash guard's EXIT handler removes on every path: the pa11y-ci config (which
+  carries the token) is written there under `umask 077`, and `export -n VERIFY_TOKEN` comes before
+  any child runs. The sitemap expander and the node that writes the config get the token in their
+  own environment; the expander's `curl` reads the header from a mode-600 file (`-H @file`). Before
   that, the token was in curl's argv (`ps` shows argv to every process on the runner) and in
   `/tmp/pa11y-ci.json`, world-readable and never removed. `scripts/selftest.sh` cases H–I
   pin each of these properties with stand-ins for `curl`, `pa11y-ci` and `mktemp`.
@@ -142,6 +168,10 @@ is a note, never a verdict. It costs one more page load per URL.
   plus a sentinel so deliberate verdicts pass through untouched. Regression-tested
   behaviourally in `scripts/selftest.sh` (stubs `pa11y-ci`, crashes the real script; runs on
   bash 5 **and** bash 3.2 in `a11y-audit-selftest.yml`).
+- **Page text cannot issue workflow commands.** pa11y-ci prints the audited page's markup, and a line
+  of it can start with `::error::` or `::add-mask::`. On Actions its output, and the sitemap
+  expander's, sits between `::stop-commands::<token>` and `::<token>::`, the token random and new
+  each time, and resumed on every exit path.
 - **Desktop viewport only** (pa11y default 1280×1024). Elements hidden at desktop width
   (e.g. a `md:hidden` mobile nav) are not exercised; audit a mobile URL separately if needed.
 - **Reload-on-load resilience.** Pages that navigate a beat after first load — **LiteSpeed
@@ -152,8 +182,9 @@ is a note, never a verdict. It costs one more page load per URL.
   a **single retry** kicks in only on a *run* error and only when **no** URL reported real
   violations — so the retry can never mask a WCAG failure. The decision is keyed off pa11y's
   per-URL summary lines (`> <url> - …`, ANSI-stripped), not the page's own HTML, so page
-  content can't spoof it. A URL that still *Fails to run* after the retry stays non-zero and
-  blocks in enforce mode.
+  content can't spoof it. A URL that still *Fails to run* after the retry is a fault, counted
+  (`1 of 2 URLs were not audited`) and named, which stops an enforcing caller. A page that answers
+  404 or 410 is that fault at once: when nothing else failed there is no retry.
 
 ## Refreshing the lockfile
 

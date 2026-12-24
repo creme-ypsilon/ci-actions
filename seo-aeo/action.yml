@@ -16,11 +16,11 @@ inputs:
     required: false
     default: ''
   sitemap-url:
-    description: 'Sitemap (or sitemap index) to expand into the URL list.'
+    description: 'Sitemap (or sitemap index, its first 5 children) to expand into the URL list. One that yields no page is a CRITICAL; a child that fails or is skipped is named as a WARN.'
     required: false
     default: ''
   fail-on-critical:
-    description: 'true = BLOCK when a CRITICAL check fails (HTTP non-200, missing title, missing h1, or a promoted check); false = report-only.'
+    description: 'true = BLOCK when a CRITICAL check fails (HTTP non-200, missing title, missing h1, or a promoted check); false = report-only. Any case; another value is report-only and named in the report.'
     required: false
     default: 'false'
   max-urls:
@@ -49,7 +49,7 @@ inputs:
     required: false
     default: 'false'
   verify-token:
-    description: 'Optional WAF/CF-bypass token, sent as the X-Verify-Source header to the checked host (Cloudflare-tunnel / WAF-fronted origins).'
+    description: 'Optional WAF/CF-bypass token, sent as the X-Verify-Source header to the checked host (Cloudflare-tunnel / WAF-fronted origins). Never sent over cleartext http unless your own URL for that host is http.'
     required: false
     default: ''
   critical-checks:

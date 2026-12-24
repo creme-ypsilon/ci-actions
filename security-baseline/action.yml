@@ -3,8 +3,8 @@ description: >-
   Air-gapped security gate. CRITICAL core (blocks): semgrep community SAST (ERROR, diff) +
   gitleaks pattern secrets (diff) + trufflehog verified-live secrets. Everything else —
   custom WP/PHP & Astro/TS rules, dependency/SCA (osv-scanner), GitHub-Actions supply-chain,
-  full-history & working-tree secrets, Dockerfile lint, license — ships as WARN, per-caller
-  promotable to CRITICAL via `critical-checks`. No source leaves the runner (see README
+  full-history secrets, Dockerfile lint — ships as WARN, most of it promotable to CRITICAL
+  per caller via `critical-checks`. No source leaves the runner (see README
   §Sovereignty for the exact, opt-out-able egress points).
 
 inputs:
@@ -50,11 +50,11 @@ inputs:
     default: ''
   # ---- SAST ----
   semgrep-config:
-    description: 'Community/registry ruleset for the CRITICAL SAST block (a registry id like p/security-audit, or a vendored local path for full air-gap). The custom WARN rule packs are always vendored-local.'
+    description: 'Community/registry ruleset for the CRITICAL SAST block (a registry id like p/security-audit, or a vendored local path for full air-gap); several are separated by commas or spaces. p/security-audit holds NO rule for PHP (225 rules on 2026-12-23, none of them PHP): PHP is graded by the vendored WP/PHP pack, which warns. Add p/php to block on PHP too, after a report-mode run: it does not know the WordPress escapers. The custom WARN rule packs are always vendored-local.'
     required: false
     default: 'p/security-audit'
   semgrep-severity:
-    description: 'Minimum community-rule severity that BLOCKS (ERROR | WARNING | INFO). ERROR = today''s behavior.'
+    description: 'Minimum community-rule severity that BLOCKS: ERROR, WARNING (WARNING and ERROR rules) or INFO (all three).'
     required: false
     default: 'ERROR'
   # ---- secrets ----
@@ -63,8 +63,8 @@ inputs:
       auto | on | off — trufflehog --only-verified live-credential probe. NOTE: auto == on (egress
       ON by default): when a candidate secret is in scope it sends a test-auth to that credential's
       OWN provider. Set off for a fully air-gapped runner (no probe; the gitleaks pattern floor
-      still blocks). off is also the only way to run without trufflehog: on the diff it is a
-      blocking leg, so a trufflehog that cannot run FAULTs the scan.
+      still blocks). off is also the only way to run without trufflehog, which is then not
+      installed either: on the diff it is a blocking leg, so a trufflehog that cannot run FAULTs the scan.
     required: false
     default: 'auto'
   enable-secrets-history:
@@ -77,7 +77,7 @@ inputs:
     default: 'true'
   # ---- SCA ----
   enable-sca:
-    description: 'Dependency/SCA audit via osv-scanner (WARN; egress: package coordinates → osv.dev). Set false to disable. A run that cannot complete is reported, and FAULTs the scan only if an sca-* check is promoted via critical-checks.'
+    description: 'Dependency/SCA audit via osv-scanner (WARN; egress: package coordinates → osv.dev). Set false to disable: osv-scanner is then not installed. A run that cannot complete is reported, and FAULTs the scan only if an sca-* check is promoted via critical-checks.'
     required: false
     default: 'true'
   # ---- pinned tools: every download is checked against a SHA-256 before it is installed ----
@@ -116,7 +116,7 @@ inputs:
     required: false
     default: ''
   hadolint-version:
-    description: 'Pinned hadolint release (no "v"). Only invoked when a Dockerfile is in scope. Overriding it requires hadolint-sha256.'
+    description: 'Pinned hadolint release (no "v"). Installed only when a Dockerfile is tracked, run only when one is in scope. Overriding it requires hadolint-sha256.'
     required: false
     default: '2.12.0'
   hadolint-sha256:
@@ -131,6 +131,15 @@ runs:
     # semgrep-requirements.txt, or the caller's own *-sha256 beside an overridden *-version) and
     # only then installed; a mismatch, a missing digest or a failed download fails the step before
     # anything runs. Inputs reach the script through env, never spliced into its text.
+    # A scanner this run will not call is not installed: a caller who turned one off must not fail on
+    # its download. `!= 'false'`, so that a step that could not tell installs them all (needs.mjs).
+    - name: Which optional scanners this run needs
+      id: needs
+      shell: bash
+      env:
+        VERIFIED_SECRETS: ${{ inputs.verified-secrets }}
+        ENABLE_SCA: ${{ inputs.enable-sca }}
+      run: node "${{ github.action_path }}/scripts/needs.mjs"
     - name: Install semgrep (pinned, every package hash-checked; telemetry off)
       shell: bash
       env:
@@ -144,12 +153,14 @@ runs:
         PIN_SHA256: ${{ inputs.gitleaks-sha256 }}
       run: bash "${{ github.action_path }}/scripts/install-pinned.sh" gitleaks
     - name: Install trufflehog (pinned, SHA-256 verified, no telemetry)
+      if: steps.needs.outputs.trufflehog != 'false'
       shell: bash
       env:
         PIN_VERSION: ${{ inputs.trufflehog-version }}
         PIN_SHA256: ${{ inputs.trufflehog-sha256 }}
       run: bash "${{ github.action_path }}/scripts/install-pinned.sh" trufflehog
     - name: Install osv-scanner (pinned, SHA-256 verified)
+      if: steps.needs.outputs.osv != 'false'
       shell: bash
       env:
         PIN_VERSION: ${{ inputs.osv-version }}
@@ -158,7 +169,8 @@ runs:
       run: |
         bash "${{ github.action_path }}/scripts/install-pinned.sh" osv-scanner
         osv-scanner --version
-    - name: Install hadolint (pinned, SHA-256 verified; used only when a Dockerfile is in scope)
+    - name: Install hadolint (pinned, SHA-256 verified; only when a Dockerfile is tracked)
+      if: steps.needs.outputs.hadolint != 'false'
       shell: bash
       env:
         PIN_VERSION: ${{ inputs.hadolint-version }}

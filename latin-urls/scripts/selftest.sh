@@ -146,7 +146,7 @@ check "…the findings total is 66" "$(in_summary '\*\*66 finding(s)' && echo 0 
 check "…the summary lists 20 paths under each title" "$([ "$(rows_per_audit)" = "20 20 20" ] && echo 0 || echo 1)"
 check "…then says how many more: 1, 2, 3" "$(in_summary '^- …and 1 more$' && in_summary '^- …and 2 more$' && in_summary '^- …and 3 more$' && echo 0 || echo 1)"
 check "…and so does the log" "$(in_stderr '^  …and 1 more$' && in_stderr '^  …and 2 more$' && in_stderr '^  …and 3 more$' && echo 0 || echo 1)"
-check "…which lists 20 paths under each title too" "$([ "$(grep -c '^  .*σελίδα-' "$STDERR")" -eq 40 ] && [ "$(grep -c '^  λάμπα-' "$STDERR")" -eq 20 ] && echo 0 || echo 1)"
+check "…which lists 20 paths under each title too" "$([ "$(grep -c '^  - .*σελίδα-' "$STDERR")" -eq 40 ] && [ "$(grep -c '^  - λάμπα-' "$STDERR")" -eq 20 ] && echo 0 || echo 1)"
 
 echo
 echo "# (L) exactly 20 per audit: every path listed, no 'more' row"
@@ -155,6 +155,57 @@ run_audit "$AUDIT" "$T"
 check "each title says (20), the total 60" "$(in_stderr 'non-ASCII directories.*(20)$' && in_stderr 'non-ASCII page paths.*(20)$' && in_stderr 'slugs.*(20)$' && in_summary '\*\*60 finding(s)' && echo 0 || echo 1)"
 check "…the summary lists all 20 under each title" "$([ "$(rows_per_audit)" = "20 20 20" ] && echo 0 || echo 1)"
 check "…and neither the summary nor the log has a 'more' row" "$( { in_summary 'and [0-9]* more' || in_stderr 'and [0-9]* more'; } && echo 1 || echo 0)"
+
+echo
+echo "# (M) the strict set is for PAGES: an asset may carry other printable ASCII"
+T=$(mktree assets); mkdir -p "$T/dist/_astro" "$T/dist/images"
+: > "$T/dist/_astro/logo@2x.png"; : > "$T/dist/_astro/Inter (1)+x~y.DkX9_a-b.woff2"; : > "$T/dist/images/my photo.jpg"
+run_audit "$AUDIT" "$T"
+check "logo@2x.png, Inter (1)+x~y.woff2 and my photo.jpg exit 0" "$([ "$RC" -eq 0 ] && in_summary 'clean' && echo 0 || echo 1)"
+T=$(mktree assets-page); mkdir -p "$T/dist/a page"; : > "$T/dist/a page/index.html"; : > "$T/dist/x@y.html"
+run_audit "$AUDIT" "$T"
+check "…a PAGE with a space or an @ is still a finding (2)" "$([ "$RC" -eq 1 ] && in_stderr 'non-ASCII page paths.*(2)$' && echo 0 || echo 1)"
+T=$(mktree assets-greek); mkdir -p "$T/dist/_astro"; : > "$T/dist/_astro/λογότυπο.png"; : > "$T/dist/_astro/%CE%BB.png"; : > "$T/dist/_astro/a?b.png"; : > "$T/dist/_astro/a#b.png"
+run_audit "$AUDIT" "$T"
+check "…so is an asset whose own URL breaks: a Greek name, a %, a ? or a # (4)" "$([ "$RC" -eq 1 ] && in_stderr 'non-ASCII page paths.*(4)$' && echo 0 || echo 1)"
+
+echo
+echo "# (N) a dist/ with nothing to grade → exit 2, a FAULT, never a pass"
+T="$WORK/emptydist"; mkdir -p "$T/src/pages" "$T/dist"
+run_audit "$AUDIT" "$T"
+check "an empty dist exits 2" "$([ "$RC" -eq 2 ] && echo 0 || echo 1)"
+check "…and is reported as no verdict" "$(in_stderr 'no verdict' && ! in_summary 'clean' && echo 0 || echo 1)"
+mkdir -p "$T/dist/about" "$T/dist/wp-content/uploads"; : > "$T/dist/wp-content/uploads/a.pdf"
+run_audit "$AUDIT" "$T"
+check "…so does one that holds only empty directories and exempt uploads" "$([ "$RC" -eq 2 ] && echo 0 || echo 1)"
+run_audit "$AUDIT" "$T" GREEK_URLS_OK=true
+check "…greek-urls-ok=true never read dist/ and still passes" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
+mkdir -p "$T/dist/_astro"; : > "$T/dist/_astro/app.js"
+run_audit "$AUDIT" "$T"
+check "a dist with assets and no page (a server-rendered build's client directory) exits 0" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
+
+echo
+echo "# (O) a directory that is a symlink is walked like any other"
+T=$(mktree linked); mv "$T/dist" "$T/built"; ln -s built "$T/dist"
+run_audit "$AUDIT" "$T"
+check "a clean dist behind a symlink exits 0" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
+mkdir -p "$T/built/σελίδα"; : > "$T/built/σελίδα/index.html"
+run_audit "$AUDIT" "$T"
+check "…a Greek page in it exits 1, by its name under dist/" "$([ "$RC" -eq 1 ] && in_stderr 'dist/σελίδα/index.html' && echo 0 || echo 1)"
+T=$(mktree linked-pages); mv "$T/src/pages" "$T/routes"; ln -s ../routes "$T/src/pages"; mkdir -p "$T/routes/σελίδα"
+run_audit "$AUDIT" "$T"
+check "a Greek directory in a symlinked src/pages exits 1" "$([ "$RC" -eq 1 ] && in_stderr 'src/pages/σελίδα' && echo 0 || echo 1)"
+T=$(mktree linked-products); mkdir -p "$T/pulled" "$T/src/content"; : > "$T/pulled/λάμπα.json"; ln -s ../../pulled "$T/src/content/products"
+run_audit "$AUDIT" "$T"
+check "a Greek slug in a symlinked products directory exits 1" "$([ "$RC" -eq 1 ] && in_stderr 'λάμπα.json' && echo 0 || echo 1)"
+
+echo
+echo "# (P) a name is data: the runner obeys a log line that opens with ::, blanks before it or not, or holds ##["
+T=$(mktree commands); mkdir -p "$T/src/content/products" "$T/dist/##[error]INJECTED"
+: > "$T/src/content/products/::error::INJECTED.json"; : > "$T/dist/##[error]INJECTED/index.html"; : > "$T/dist/a"$'\n'"::error::INJECTED.html"
+run_audit "$AUDIT" "$T"
+check "all three are found (exit 1), each on a line of its own" "$([ "$RC" -eq 1 ] && [ "$(grep -c INJECTED "$STDERR")" -eq 3 ] && echo 0 || echo 1)"
+check "…and no line but the gate's own is a workflow command" "$([ "$(grep -v '^::error title=latin-urls::' "$STDERR" | grep -Ec '^[[:space:]]*::|##\[')" -eq 0 ] && echo 0 || echo 1)"
 
 echo
 if [ "$fails" -eq 0 ]; then echo "latin-urls selftest: all green"; exit 0; fi

@@ -27,19 +27,21 @@ inputs:
       caught against what THIS frontend relies on. Three presence tiers: `required` = present AND
       non-null; `requiredNullable` = the key is always sent but null is a legitimate value (absent
       key ⇒ CRITICAL, null ⇒ silent); `optional` = tolerated absent (null ⇒ WARN). See the README's
-      "Which presence tier?" table — mis-tiering is what turns this gate into ignorable noise.
+      "Which presence tier?" table — mis-tiering is what turns this gate into ignorable noise. An
+      unknown key, type or invariant, or a malformed entry, is a CRITICAL config error; keys starting
+      with `_` are yours.
     required: false
     default: ''
   fail-on-critical:
-    description: 'true = BLOCK when a CRITICAL fires (a required field missing/retyped, a money/encoding invariant violated, or a promoted check); false = report-only.'
+    description: 'true = BLOCK when a CRITICAL fires (a required field missing/retyped, a money/encoding invariant violated, or a promoted check); false = report-only. Any case; another value is report-only and named in the report.'
     required: false
     default: 'false'
   max-endpoints:
-    description: 'Cap the number of endpoints checked (deduped by URL, sampled from the front of the list).'
+    description: 'Cap the number of distinct URLs checked (from the front of the list); every contract on a URL runs.'
     required: false
     default: '25'
   verify-token:
-    description: 'Optional WAF/CF-bypass token, sent as the X-Verify-Source header ONLY to the configured endpoint hosts (Cloudflare-tunnel / WAF-fronted origins). Never carried across a cross-host redirect.'
+    description: 'Optional WAF/CF-bypass token, sent as the X-Verify-Source header ONLY to the configured endpoint hosts (Cloudflare-tunnel / WAF-fronted origins). Never carried across a cross-host redirect, nor over cleartext http unless your own URL for that host is http.'
     required: false
     default: ''
   critical-checks:

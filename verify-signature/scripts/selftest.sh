@@ -66,6 +66,29 @@ at "$UNSIGNED"
 out="$(cd "$T/repo" && ALLOWED_SIGNERS="$LIST" HEAD_SHA="$SIGNED" bash "$V" 2>&1)"; rc=$?
 if [ "$rc" = 2 ] && grep -qF -- "the checkout is on $UNSIGNED, this run verifies $SIGNED" <<<"$out"; then ok 'a checkout on another commit than the one verified fails closed, naming both'; else bad "checkout mismatch: rc $rc, $out"; fi
 
+# deployed-sha: `event.forced` is empty on a dispatch or a schedule, so a refused force-push that still sits
+# on the branch deployed with the next one. OLD <- LIVE <- NEXT, and SIDE off OLD; all four are signed.
+at "$SIGNED"; OLD="$(c "$T/listed" old)"; LIVE="$(c "$T/listed" live)"; NEXT="$(c "$T/listed" next)"
+at "$OLD"; SIDE="$(c "$T/listed" sideways)"
+expect 'a tip that contains the deployed commit passes' 0 'is signed by ops@test' ALLOWED_SIGNERS="$LIST" HEAD_SHA="$NEXT" DEPLOYED_SHA="$LIVE"
+expect 'a rebuild of the deployed commit passes' 0 'is signed by ops@test' ALLOWED_SIGNERS="$LIST" HEAD_SHA="$LIVE" DEPLOYED_SHA="$LIVE"
+expect 'a signed tip older than the deployed commit is refused off a push event' 1 "does not contain $LIVE" EVENT_FORCED= ALLOWED_SIGNERS="$LIST" HEAD_SHA="$OLD" DEPLOYED_SHA="$LIVE"
+expect 'a signed tip on another line than the deployed commit is refused' 1 "does not contain $LIVE" ALLOWED_SIGNERS="$LIST" HEAD_SHA="$SIDE" DEPLOYED_SHA="$LIVE"
+expect 'a deployed commit this checkout lacks fails closed' 2 'is not in this checkout' ALLOWED_SIGNERS="$LIST" HEAD_SHA="$NEXT" DEPLOYED_SHA=1111111111111111111111111111111111111111
+expect 'an empty deployed-sha checks nothing' 0 'is signed by ops@test' ALLOWED_SIGNERS="$LIST" HEAD_SHA="$OLD" DEPLOYED_SHA=
+# `HEAD` resolves to the very tip under test, so it would always pass.
+for v in HEAD unknown ' ' "${LIVE%????}"; do
+  expect "deployed-sha '$v' is no full commit id and fails closed" 2 'deployed-sha is not a full commit id' ALLOWED_SIGNERS="$LIST" HEAD_SHA="$NEXT" DEPLOYED_SHA="$v"
+done
+at "$NEXT"
+out="$(cd "$T/repo" && ALLOWED_SIGNERS="$LIST" HEAD_SHA="$NEXT" DEPLOYED_SHA="$LIVE"$'\n''::stop-commands::x' bash "$V" 2>&1)"; rc=$?
+if [ "$rc" = 2 ] && ! grep -q 'stop-commands' <<<"$out"; then ok 'a deployed-sha read off a page never reaches the log as a workflow command'; else bad "deployed-sha injection: rc $rc, $out"; fi
+# Both commits in a depth-1 clone, without the link between them: "not an ancestor" is then no finding.
+git -C "$T/repo" branch -f live "$LIVE"; git -C "$T/repo" branch -f next "$NEXT"
+git init -q "$T/shallow"; git -C "$T/shallow" fetch -q --depth 1 "file://$T/repo" live next; git -C "$T/shallow" checkout -q --detach "$NEXT"
+out="$(cd "$T/shallow" && git cat-file -e "$LIVE^{commit}" && ALLOWED_SIGNERS="$LIST" HEAD_SHA="$NEXT" DEPLOYED_SHA="$LIVE" bash "$V" 2>&1)"; rc=$?
+if [ "$rc" = 2 ] && grep -qF 'shallow' <<<"$out"; then ok 'a shallow checkout that cannot tell fails closed as a fault, not as a finding'; else bad "shallow: rc $rc, $out"; fi
+
 mkdir "$T/noskg"
 for t in git sed grep mktemp rm tail bash env cat; do ln -s "$(command -v "$t")" "$T/noskg/$t"; done
 expect 'a runner with no ssh-keygen fails closed' 2 'cannot verify SSH signatures' PATH="$T/noskg" ALLOWED_SIGNERS="$LIST" HEAD_SHA="$SIGNED"
@@ -88,5 +111,6 @@ if [ -z "$(ls -A "$T/tmpdir")" ]; then ok '…neither leaves the list on disk'; 
 # The real action.yml wires the input and the sha under these names.
 A="$HERE/../action.yml"
 if grep -qF 'ALLOWED_SIGNERS: ${{ inputs.allowed-signers }}' "$A" && grep -qF 'HEAD_SHA: ${{ github.sha }}' "$A" && grep -qF 'EVENT_FORCED: ${{ github.event.forced }}' "$A"; then ok 'action.yml passes the input, the sha and event.forced'; else bad 'action.yml wiring'; fi
+if grep -qF 'DEPLOYED_SHA: ${{ inputs.deployed-sha }}' "$A"; then ok 'action.yml passes deployed-sha'; else bad 'action.yml does not pass deployed-sha'; fi
 
 if [ "$fails" -eq 0 ]; then echo '✅ all verify-signature self-tests passed'; else echo "❌ $fails self-test(s) failed"; exit 1; fi

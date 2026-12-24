@@ -18,7 +18,7 @@ import { spawnSync } from 'node:child_process';
 import {
   STATUS, safe, detectStack, detectNodePM, hasRealTestScript,
   resolveNodeCommand, resolvePhpCommand, resolveCommand, parseCounts, verdict,
-  shellQuote, parseTestFileList, isolationPlan, defectLine, fitReport,
+  shellQuote, parseTestFileList, phpunitRuns, isolationPlan, defectLine, fitReport,
 } from './detect.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -432,6 +432,106 @@ console.log('\n# E2E — isolate-files runs each PHPUnit test file alone');
   const hostile = runCli({ ...ISO, ISOLATE_FILES: 'true', STUB_WHY: '::error::forged annotation' });
   check('a hostile defect line cannot reach line-start in the job log (it is shown, behind the gutter)',
     forgedCommandLines(hostile.stdout).length === 0 && /^│ tests\/BorrowedHarnessTest\.php — exit 2 — ::error::forged annotation$/m.test(hostile.stdout), hostile.stdout);
+}
+
+console.log('\n# E2E — a manifest that exists and does not parse is a fault, never "no tests configured"');
+{
+  // `scripts.test` prints node-green's fixture output. Until this fix a parse failure read as an absent
+  // manifest: status=no-tests, exit 0 under fail-on-fail, nothing run.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ts-manifest-'));
+  const pkg = fs.readFileSync(path.join(FIX, 'node-green', 'package.json'), 'utf8');
+  fs.copyFileSync(path.join(FIX, 'node-green', 'vitest-stub.mjs'), path.join(dir, 'vitest-stub.mjs'));
+  const write = (name, text) => fs.writeFileSync(path.join(dir, name), text);
+  const run = (env) => runCli({ WORKING_DIRECTORY: dir, FAIL_ON_FAIL: 'true', ...env });
+
+  write('package.json', `\uFEFF${pkg}`);
+  const bom = run({});
+  check('package.json with a UTF-8 BOM (npm accepts one) → its suite runs',
+    bom.exit === 0 && /status=pass — PASS — suite green · 3 passed/.test(bom.stdout), bom.stdout);
+
+  write('package.json', `<<<<<<< HEAD\n${pkg}=======\n${pkg}>>>>>>> branch\n`);
+  const conflict = run({});
+  check('package.json with conflict markers → status=error naming the file and the parse error, exit 1 under fail-on-fail',
+    conflict.exit === 1 && /status=error — BLOCKED — package\.json does not parse: \S+/.test(conflict.stdout)
+    && /\*\*status: error\*\*/.test(conflict.summary) && verdictLines(conflict.stdout).length === 1 && !crashed(conflict), conflict.stdout);
+  const conflictRo = run({ FAIL_ON_FAIL: 'false' });
+  check('… report-only → still status=error, exit 0',
+    conflictRo.exit === 0 && /status=error — report-only — package\.json does not parse: .* — would BLOCK under fail-on-fail:true$/m.test(conflictRo.stdout), conflictRo.stdout);
+  const override = run({ TEST_COMMAND: `"${process.execPath}" vitest-stub.mjs` });
+  check('… with an explicit test-command nothing changes: it runs and passes',
+    override.exit === 0 && /status=pass/.test(override.stdout) && !/does not parse/.test(override.stdout + override.summary), override.stdout);
+  fs.unlinkSync(path.join(dir, 'package.json'));
+  const absent = run({ STACK: 'node' });
+  check('… and an absent package.json is still "no tests configured", exit 0', absent.exit === 0 && /status=no-tests/.test(absent.stdout), absent.stdout);
+
+  // composer refuses a BOM itself ("BOM detected"), so for composer.json one is a parse failure.
+  for (const [label, text] of [['conflict markers', '<<<<<<< HEAD\n{}\n'], ['a BOM', '\uFEFF{"scripts":{"test":"phpunit"}}']]) {
+    write('composer.json', text);
+    fs.rmSync(path.join(dir, 'vendor'), { recursive: true, force: true });
+    const none = run({});
+    check(`composer.json with ${label}, nothing vendored → status=error, exit 1`,
+      none.exit === 1 && /status=error — BLOCKED — composer\.json does not parse: \S+/.test(none.stdout), none.stdout);
+    fs.mkdirSync(path.join(dir, 'vendor', 'bin'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'vendor', 'bin', 'phpunit'), "#!/bin/sh\necho 'OK (4 tests, 4 assertions)'\n", { mode: 0o755 });
+    const vendored = run({});
+    check(`composer.json with ${label}, phpunit vendored → it runs, and a note names the parse failure`,
+      vendored.exit === 0 && /status=pass — PASS — suite green · 4 passed/.test(vendored.stdout)
+      && /composer\.json does not parse: /.test(vendored.stdout) && /composer\.json does not parse: /.test(vendored.summary), vendored.stdout);
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
+console.log('\n# E2E — isolate-files with a command that runs PHPUnit more than once');
+{
+  // One listing is parsed, so with two runs the other one's files are never tried: that is a fault,
+  // never "each of N passes alone". `&&` alone is no sign of it.
+  const one = 'PHPUnit 12.5.30 by Sebastian Bergmann and contributors.\n\nAvailable test files:\n - /r/ATest.php\n';
+  check('phpunitRuns: one run is 1; two listings, or two banners, are 2',
+    phpunitRuns(one) === 1 && phpunitRuns('') === 0 && phpunitRuns('Available test files:\n - /r/A.php\nAvailable test files:\n - /r/B.php\n') === 2
+    && phpunitRuns(`PHPUnit 12.5.30 by Sebastian Bergmann and contributors.\n\nOK (2 tests, 2 assertions)\n${one}`) === 2);
+  const STUB = `"${process.execPath}" phpunit-stub.mjs`;
+  const ISO = { WORKING_DIRECTORY: path.join(FIX, 'php-isolation'), STACK: 'php', FAIL_ON_FAIL: 'true', ISOLATE_FILES: 'true', FAIL_ON_ISOLATION: 'true', STUB_FIXED: '1' };
+  const twice = /status=error — BLOCKED — the suite is green .* isolate-files could not run: the command runs PHPUnit more than once/;
+  const chained = runCli({ ...ISO, TEST_COMMAND: `${STUB} && ${STUB}` });
+  check('`phpunit … && phpunit …` (one listing, two banners) → status=error, never "passes alone"',
+    chained.exit === 1 && twice.test(chained.stdout) && !/passes alone/.test(chained.stdout + chained.summary), chained.stdout);
+  const chainedRo = runCli({ ...ISO, FAIL_ON_ISOLATION: 'false', TEST_COMMAND: `${STUB} && ${STUB}` });
+  check('… report-only → exit 0, still status=error', chainedRo.exit === 0 && /status=error — report-only — /.test(chainedRo.stdout), chainedRo.stdout);
+
+  // A composer `test` script that is an array: composer appends the arguments to each command.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ts-composer-'));
+  fs.cpSync(path.join(FIX, 'php-isolation'), dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'composer.json'), '{"scripts":{"test":["phpunit -c a.xml","phpunit -c b.xml"]}}');
+  fs.mkdirSync(path.join(dir, 'bin'));
+  fs.writeFileSync(path.join(dir, 'bin', 'composer'), `#!/bin/sh\nwhile [ $# -gt 0 ] && [ "$1" != -- ]; do shift; done\n[ $# -gt 0 ] && shift\n${STUB} "$@" && ${STUB} "$@"\n`, { mode: 0o755 });
+  const composer = runCli({ ...ISO, WORKING_DIRECTORY: dir, PATH: `${path.join(dir, 'bin')}${path.delimiter}${process.env.PATH}` });
+  check('a composer script of two phpunit commands (two listings) → status=error, exit 1',
+    composer.exit === 1 && twice.test(composer.stdout) && !/passes alone/.test(composer.stdout), composer.stdout);
+  fs.rmSync(dir, { recursive: true, force: true });
+
+  const cd = runCli({ ...ISO, WORKING_DIRECTORY: FIX, TEST_COMMAND: `cd php-isolation && ${STUB}` });
+  check('`cd sub && phpunit` is one run → each file is still run alone, exit 0',
+    cd.exit === 0 && /each of 2 test file\(s\) passes alone$/m.test(cd.stdout), cd.stdout);
+}
+
+console.log('\n# E2E — true/false inputs in any case; anything else is reported');
+{
+  const RED = { WORKING_DIRECTORY: path.join(FIX, 'node-redgreen') };
+  for (const v of ['True', 'TRUE', ' true ']) {
+    const r = runCli({ ...RED, FAIL_ON_FAIL: v });
+    check(`fail-on-fail ${JSON.stringify(v)} blocks a red suite`, r.exit === 1 && /mode=block-on-fail/.test(r.stdout), r.stdout);
+  }
+  const iso = runCli({ WORKING_DIRECTORY: path.join(FIX, 'php-isolation'), STACK: 'php', TEST_COMMAND: `"${process.execPath}" phpunit-stub.mjs`, ISOLATE_FILES: 'True', FAIL_ON_ISOLATION: 'TRUE' });
+  check('isolate-files "True" and fail-on-isolation "TRUE" are on', iso.exit === 1 && /isolate-files=block/.test(iso.stdout), iso.stdout);
+
+  const yes = runCli({ ...RED, FAIL_ON_FAIL: 'yes', ISOLATE_FILES: 'on', FAIL_ON_ISOLATION: '1' });
+  const told = (text) => ['fail-on-fail is "yes"', 'isolate-files is "on"', 'fail-on-isolation is "1"'].every((s) => text.includes(`${s}, neither true nor false: read as false`));
+  check('any other value is read as false (never newly blocks) and named in the log and the summary',
+    yes.exit === 0 && told(yes.stdout) && told(yes.summary) && verdictLines(yes.stdout).length === 1, yes.stdout);
+  const hostile = runCli({ ...RED, FAIL_ON_FAIL: 'x\n::error::forged' });
+  check('… a hostile value stays off line-start', hostile.exit === 0 && forgedCommandLines(hostile.stdout).length === 0 && /fail-on-fail is "x ::error::forged"/.test(hostile.stdout), hostile.stdout);
+  const quiet = ['False', 'false', ''].map((v) => runCli({ ...RED, FAIL_ON_FAIL: v }));
+  check('"False", "false" and an empty value are report-only, with nothing said', quiet.every((r) => r.exit === 0 && !/neither true nor false/.test(r.stdout + r.summary)));
 }
 
 console.log("\n# the step summary's cut (pure)");

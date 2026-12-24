@@ -24,6 +24,8 @@
 #     that fails once (618, 404, a connection cut halfway) is retried and installs the verified
 #     file; a retry that gets another file is refused; one that always fails stops after 4
 #     attempts and installs nothing; a curl without --retry-all-errors still installs. Needs node.
+# (I) also under --offline: semgrep's install, started in a tree holding its own venv.py, pip.py and
+#     logging.py, runs none of them. Needs a python3 with venv.
 # (N) the real release assets (the four binaries; chrome-for-testing's install is a11y-audit's
 #     real-install self-test): each binary's pin installs; the digest of another asset, a version
 #     moved without a digest (nothing downloaded: a curl stub on PATH logs every call, and a
@@ -154,6 +156,11 @@ for l in $npm_locks; do
 		const out = [];
 		if (lock.lockfileVersion !== 3) out.push(`lockfileVersion ${lock.lockfileVersion}, not 3`);
 		for (const [k, v] of Object.entries(lock.packages || {})) {
+			// npm 11 refuses a lock that leaves out a dependency a locked package names, an optional one for
+			// another OS included ("Missing: fsevents@2.3.2 from lock file"); npm 10 installs it without a word.
+			// Looked up as node does: the package, then each one around it, then the root.
+			const held = (n) => { for (let d = k; ; d = d.slice(0, d.lastIndexOf("node_modules/")).replace(/[/]$/, "")) { if (lock.packages[`${d}${d && "/"}node_modules/${n}`]) return true; if (!d) return false; } };
+			for (const n of Object.keys({ ...v.dependencies, ...v.optionalDependencies })) if (!held(n)) out.push(`${k || "the root"} needs ${n}, which the lock leaves out`);
 			if (!k) continue;
 			if (v.link) { out.push(`${k} is a link`); continue; }
 			if (!/^https:\/\/registry\.npmjs\.org\/.+\.tgz$/.test(v.resolved || "")) out.push(`${k} resolved from ${v.resolved}`);
@@ -316,6 +323,35 @@ check "no installer temp dir outlives a retried run" eval '[ -z "$(find "$work" 
 kill "$srv" 2>/dev/null
 wait "$srv" 2>/dev/null
 srv=''
+
+echo "== (I) semgrep's install runs no Python module of the scanned tree"
+# The install step's working directory is the caller's checkout, and `python3 -m` looks for the module
+# there first. The planted modules log that they ran and stop; pip has no index to ask, so the real one
+# refuses at once. A python3 without venv cannot build one: skipped with a note, except on CI.
+if ! python3 -I -c 'import ensurepip, venv' 2>/dev/null; then
+	if [ "${GITHUB_ACTIONS:-}" = true ]; then
+		bad "the planted-module legs need a python3 with venv; this runner's has none"
+	else
+		echo "skip the planted-module legs: this python3 has no venv; CI runs them"
+	fi
+else
+	mkdir -p "$work/planted-tree"
+	for m in venv ensurepip pip logging; do
+		printf 'open("%s", "a").write("%s\\n")\nraise SystemExit("the scanned tree'\''s %s.py ran")\n' "$work/planted.log" "$m" "$m" >"$work/planted-tree/$m.py"
+	done
+	: >"$work/planted.log"
+	(cd "$work/planted-tree" && python3 -m venv --help) >/dev/null 2>&1
+	check "control: a plain \`python3 -m venv\` started in that tree runs the tree's own venv.py" \
+		[ "$(cat "$work/planted.log")" = venv ]
+	: >"$work/planted.log"
+	cd "$work/planted-tree" || exit 1
+	inst planted semgrep PIP_NO_INDEX=1
+	cd "$root" || exit 1
+	check "semgrep's install, started in that tree, runs none of it (ran: $(tr '\n' ' ' <"$work/planted.log"))" \
+		[ ! -s "$work/planted.log" ]
+	check "…and reached the real pip, which had no index: exit 1, nothing linked, no venv left" \
+		eval '[ "$rc" = 1 ] && has "$out" "pip refused to install it" && [ ! -e "$bin/semgrep" ] && [ ! -e "$work/planted/tmp/semgrep-$lock_version-venv" ]'
+fi
 
 if [ "$offline" = 1 ]; then
 	echo "== $n assertions (offline only)"

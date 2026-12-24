@@ -30,8 +30,11 @@ inputs:
     default: ''
   fail-on-fail:
     description: >-
-      true = BLOCK (exit non-zero) when a test FAILED; false = report-only (default). Report-mode-
-      first: wiring a caller never newly-blocks until it flips this to true after the suite is green.
+      true = BLOCK (exit non-zero) when a test FAILED, or when the suite could not be run (a missing
+      runner, a package.json / composer.json that does not parse); false = report-only (default).
+      Report-mode-first: wiring a caller never newly-blocks until it flips this to true after the
+      suite is green. true/false in any case; any other value reads as false and is reported (the
+      same for isolate-files and fail-on-isolation).
     required: false
     default: 'false'
   isolate-files:
@@ -41,15 +44,17 @@ inputs:
       loads every test file before it runs any, so a file that needs a harness only another file
       requires passes in the full suite and under --order-by=random, and fails alone. PHP stack
       only, and the command must not name test paths itself (every per-file run would then load
-      them too); both are faults, never a pass. false (default) = off.
+      them too) and must run PHPUnit once (`phpunit … && phpunit …` lists one run's files only); all
+      three are faults, never a pass. false (default) = off.
     required: false
     default: 'false'
   fail-on-isolation:
     description: >-
       true = BLOCK (exit non-zero) when a test file fails alone or isolate-files cannot run (the
-      files cannot be listed, the command selects tests of its own, the stack is not PHP, or the
-      action faults); false (default) = report-only. Independent of fail-on-fail, so an enforcing
-      suite can take this check report-mode-first.
+      files cannot be listed, the command selects tests of its own or runs PHPUnit more than once,
+      the stack is not PHP, or the action faults); false (default) =
+      report-only. Independent of fail-on-fail, so an enforcing suite can take this check
+      report-mode-first.
     required: false
     default: 'false'
 

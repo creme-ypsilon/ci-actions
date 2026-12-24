@@ -21,13 +21,21 @@ blocking only after it has cleared its backlog.
 - Runs **osv-scanner** (`scan source --recursive`) over them — the **same tool**
   `security-baseline` uses, here over the WHOLE tree rather than the diff.
 - Buckets each advisory by CVSS (`CRITICAL ≥9 · HIGH ≥7 · MODERATE ≥4 · LOW >0`; **no CVSS →
-  HIGH**, conservative) and filters against a **severity floor**.
+  HIGH**, conservative) and filters against a **severity floor**. A **malicious-package** advisory
+  (any `MAL-…` id in its group) is **CRITICAL** whatever its CVSS: osv.dev's `MAL-` records carry
+  none, so osv-scanner v2.4.0 writes `max_severity: ""` and it used to read as HIGH, which
+  `severity-floor: CRITICAL` drops.
 - Also flags **unpinned third-party GitHub Actions that consume secrets** — a step that `uses:` an
-  `owner/repo@<mutable-tag>` (not a 40-hex SHA) *and* references `secrets.*` in the same workflow.
+  `owner/repo@<mutable-tag>` (not a 40-hex SHA) in a workflow that consumes a secret: `secrets.NAME`,
+  `secrets['NAME']`, `toJSON(secrets)`, or a reusable workflow handed `secrets: inherit`.
   A mutable tag can be re-pointed upstream at code that exfiltrates the secret — a time-axis
   supply-chain risk that belongs in a currency sweep. **WARN-only — never blocks.** *Third-party*
   means "outside the **first-party owner set**" — see below; our own `@v1`-pinned shared actions are
   first-party by policy and are not flagged.
+  The workflows read are the repository root's (`GITHUB_WORKSPACE`), the only ones GitHub runs,
+  whatever `working-directory` is; until this was fixed `working-directory: apps/web` saw none,
+  passed, and closed the issue. When the workspace root has no `.github/workflows` (a checkout with
+  `path:`), the working directory's own are read.
 - Renders one report to the job log and the job summary (see
   [Where to read the result](#where-to-read-the-result--job-log-annotations-step-summary)), and (if
   `manage-issue`) opens/updates a single
@@ -118,12 +126,12 @@ jobs:
 
 | Input | Default | Notes |
 |---|---|---|
-| `working-directory` | `.` | Directory scanned recursively (skips `node_modules`/`vendor`/`dist`/`.git`). |
-| `ecosystems` | `auto` | `auto` (enable npm/composer by lockfile presence) or an explicit `npm`/`composer`/`"npm composer"`. Unknown values are reported + ignored. |
-| `severity-floor` | `HIGH` | Minimum advisory severity that counts toward the issue / optional block (`CRITICAL`/`HIGH`/`MODERATE`/`LOW`; CVSS-bucketed, no-CVSS → HIGH). |
+| `working-directory` | `.` | Directory scanned recursively for lockfiles (skips `node_modules`/`vendor`/`dist`/`.git`). The unpinned-action scan reads the repository root's `.github/workflows` whatever this is. |
+| `ecosystems` | `auto` | `auto` (enable npm/composer by lockfile presence) or an explicit `npm`/`composer`/`"npm composer"`: only those ecosystems' advisories then count toward the issue and the block, and the report says how many it left out (`- left out: **N** advisory(ies) of other ecosystems, …`). An advisory osv-scanner names no ecosystem for always counts. `packagist`, osv's own name, is `composer`. A name it does not know (a typo) is reported, and the list then restricts nothing. |
+| `severity-floor` | `HIGH` | Minimum advisory severity that counts toward the issue / optional block (`CRITICAL`/`HIGH`/`MODERATE`/`LOW`; CVSS-bucketed, no-CVSS → HIGH, a `MAL-` malicious package → CRITICAL). |
 | `manage-issue` | `true` | Open/auto-close the `deps-currency: dependency advisories` issue (needs `issues: write`). A failed issue call never fails the run; the `ℹ️ issue lifecycle` block after the report says what happened. |
 | `fail-on-vuln` | `false` | `true` = BLOCK when a ≥floor advisory exists, and FAULT (exit 1, no verdict) when osv-scanner could not look. Default `false` (report-only, exit 0 either way). Unpinned-action advisories never block regardless. |
-| `issue-title` | `deps-currency: dependency advisories` | Stable title so the same issue is reused / closed. |
+| `issue-title` | `deps-currency: dependency advisories` | Stable title so the same issue is reused / closed (matched exactly, trimmed). |
 | `osv-version` | `v2.4.0` | Pinned osv-scanner release: `security-baseline`'s pin (`security-baseline/tool-pins.txt`). Overriding it requires `osv-sha256`. |
 | `osv-sha256` | `''` | SHA-256 of an overridden release's `osv-scanner_linux_amd64` (`gh api repos/google/osv-scanner/releases/tags/<tag> --jq '.assets[] \| {name, digest}'`). Empty = the pin's digest, which applies only to the pinned version: a moved version with no digest, or a download that does not match, fails the step (v1.21.0). |
 | `first-party-owners` | *(empty)* | **Extra** owners to treat as first-party in the unpinned-action scan, space/comma separated. The caller's owner and this action's own owner are already included — see below. Only needed for a third account you also control. |
@@ -218,6 +226,15 @@ Since **v1.18.0** the report is in three places, so a scheduled run's findings n
   word, and a dirty one went on to create one, a duplicate whenever an issue was open and the
   create went through. `linkcheck` already stopped there: its lookup runs under
   `bash -eo pipefail`, so a failed `gh issue list` ends the step before it creates or closes.
+- **Which issue is the tracking issue.** The open one whose title is exactly `issue-title` (trimmed, as
+  GitHub trims titles), looked for among up to 1,000 search results: gh's default of 30 could cut it
+  off behind near-matches, and a dirty sweep then opened a duplicate. With several open under that
+  title a dirty sweep updates the first and a clean one closes them all.
+- **Workflow files that could not be read.** When `.github/workflows` is there and it, or a file in it,
+  cannot be read, the scanner notes name it, the count line reads `unpinned-action advisories: N
+  (incomplete — workflow files could not be read)`, and a sweep that otherwise found nothing **holds**
+  the tracking issue (`the workflow files could not be read, so this sweep has no verdict`) instead of
+  closing it as resolved. That scan is WARN-only, so this never changes the exit code.
 - **A huge report still reaches the issue (v1.29.4).** GitHub refuses an issue or comment body over
   65,536 characters, and past 128 KiB Linux will not start `gh` with it. Every advisory at or above
   the floor is a row of its own, so until v1.29.4 a tree carrying the most — past ~400 rows at a
@@ -278,7 +295,7 @@ it (mirrors `security-baseline`'s SCA honesty):
 |---|---|---|
 | osv-scanner release download, checked against a pinned SHA-256 | nothing of yours — fetching the tool at install | mirror the binary on a self-hosted runner |
 | osv-scanner scan | package **coordinates** (`name@version`) to **osv.dev** — never your lockfile body or source | run with an offline OSV DB on a self-hosted runner (roadmap) |
-| `gh issue` ops | the issue body is **your own report** (already-redacted advisory ids + package names), on `github.token` | `manage-issue: 'false'` |
+| `gh issue` ops | the issue body is **your own report** (already-redacted advisory ids + package names), on `github.token`, which only the `gh` calls are given (osv-scanner runs without `GH_TOKEN` and `GITHUB_TOKEN`) | `manage-issue: 'false'` |
 | unpinned-action scan | nothing — a **local text scan** of `.github/workflows/*` | — (already offline) |
 
 ## Honest limits
@@ -290,10 +307,12 @@ it (mirrors `security-baseline`'s SCA honesty):
   index WP plugin versions; that needs WPScan/Patchstack (paid + plugin-inventory egress). This
   covers composer/npm/pnpm transitive deps only.
 - **Abandoned/unmaintained** detection is best-effort — surfaced when an advisory id carries a
-  `MAL-`/`UNMAINTAINED` marker; it is additive report context, not a separate gate.
+  `MAL-`/`UNMAINTAINED` marker; it is additive report context, not a separate gate (a `MAL-` id also
+  makes the advisory CRITICAL).
 - **Unpinned-action scan is file-level**, not step-level dataflow: it flags an unpinned third-party
-  `uses:` when *any* `secrets.*` appears in the **same** workflow file (conservative — it can
-  over-report within a file, never across files). `actions/*` / `github/*`, every owner in the
+  `uses:` when the **same** workflow file consumes a secret in any of the forms above (conservative —
+  it can over-report within a file, never across files; `secrets.NAME` counts in a comment too, the
+  other forms do not). `actions/*` / `github/*`, every owner in the
   [first-party owner set](#who-counts-as-first-party-the-owner-set), local `./...`, `docker://`, and
   SHA-pinned refs are excluded. The exemption is by **owner**, not by ref: a first-party owner's
   action is trusted at whatever tag it is pinned to, which is the deliberate trade for the fleet's
@@ -422,6 +441,13 @@ block, then one plain line naming the fault; exit 0 in report mode, still 1 unde
 Each of the 18 checks but that leg's anchor turns red under at least one of 20 targeted mutants;
 19 turn the self-test red, and the 20th is equivalent (the size check ahead of `capSummary`,
 which checks again). With the cut switched off, as before v1.29.6, 11 of the 18 go red.
+
+**Workflow, ecosystem, token and issue legs.** Unit legs pin each way a workflow consumes a secret
+beside the comments, prose and strings that only name one, and the `MAL-` severity with the id fifth
+in its group. End to end, a fresh workspace per case and a stub `gh` that honours `--limit`: the root's
+workflows under a sub-directory `working-directory`; an explicit `ecosystems` against npm, Packagist
+and PyPI advisories; `GH_TOKEN` seen by every `gh` call and never by osv-scanner; and the issue found
+behind 30 near-matches, under an untrimmed title, twice, and with workflow files that cannot be read.
 
 > The owner-set fixtures deliberately use **different** literals for the caller's owner and the
 > action's owner (`creme-ypsilon` vs `mvalasis`). The original fixture used the same literal for

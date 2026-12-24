@@ -15,10 +15,10 @@ everything else reports without ever blocking, and a clean caller can opt indivi
 
 | Tier | Behaviour | Checks |
 |---|---|---|
-| **T0 — CRITICAL** | blocks when `fail-on-critical: true` | `http-200` (page resolves to a real 2xx — a WAF 403/429/timeout is downgraded to infra-WARN, not a block), `title-present`, `h1-present`, and `no-pages-tested` (v1.32.5): not one page loaded — each answered 401/403/408/425/429 or a 5xx, or its fetch failed — so no page check ran and no site check either (they run per origin of a page that loaded); the line names each status, counted. Until v1.32.5 that run printed PASS. Only **some** pages refused stays an infra-WARN each. |
+| **T0 — CRITICAL** | blocks when `fail-on-critical: true` | `http-200` (page resolves to a real 2xx — a WAF 403/429/timeout is downgraded to infra-WARN, not a block; a redirect loop, more than 5 redirects or a redirect to no http(s) URL is a non-2xx, not a network fault), `title-present`, `h1-present`, and `no-pages-tested` (v1.32.5): not one page loaded — each answered 401/403/408/425/429 or a 5xx, or its fetch failed — so no page check ran and no site check either (they run per origin of a page that loaded); the line names each status, counted. Until v1.32.5 that run printed PASS. Only **some** pages refused stays an infra-WARN each. `no-urls-resolved`: `sitemap-url`/`urls` resolved to nothing, or `sitemap-url` yielded no page beside explicit `urls` (those are still checked); the line says why. A sitemap that could not be read (401/403/408/425/429, a 5xx, no answer) beside `urls` is a ⚠️ `sitemap not read` instead. |
 | **T1 — promotable WARN** | reports; a caller may elevate any of these to CRITICAL via `critical-checks` | `noindex`, `single-h1`, `canonical-present`, `canonical-valid`, `meta-description`, `html-lang`, `viewport`, `jsonld-valid`, `og-core`, `robots-txt`, `sitemap`, `robots-sitemap-directive`, `redirect-consistency`, `external-webfont`, and the agent-readiness four (v1.29.0): `agent-markdown`, `agent-skills-index`, `agent-ard`, `agent-content-signal` |
 | **T1 — access and answers** (v1.30.0) | as above | `search-engine-blocked`, `ai-crawler-allowlist` (its answer-bot and user-fetcher WARN; the training-bot INFO stays a policy choice), `llms-txt`, `jsonld-type`, `entity-sameas`, `ai-ua-blocked`, `sitemap-lastmod`, `sitemap-url-status`, `duplicate-title`, `duplicate-meta`, `hreflang-reciprocity`, `canonical-resolve` |
-| **T2 — advisory WARN/INFO** | reports only, never promotable | length bounds, `charset`, `mixed-content`, `hreflang`, `jsonld-fields`/`jsonld-present` (Microdata/RDFa-aware), `entity-sameas`, `twitter-card`, `img-alt`, duplicate title/meta, `search-engine-blocked`, `ai-crawler-allowlist`, `search-verification`, `llms-txt`/`llms-structure`, `trailing-slash`, `soft-404`, `semantic-landmark`, `heading-hierarchy`, freshness, `jsonld-retired`, and agent readiness: `entity-fields`, `homepage-type-breadth`, `sitemap-lastmod`, `agent-link-headers`, `agent-webmcp`, `agent-markdown-404`, `agent-llms-guidance`, `agent-trust-pages` |
+| **T2 — advisory WARN/INFO** | reports only, never promotable | length bounds, `charset`, `mixed-content`, `hreflang`, `jsonld-fields`/`jsonld-present` (Microdata/RDFa-aware), `entity-sameas`, `twitter-card`, `img-alt`, duplicate title/meta, `search-engine-blocked`, `ai-crawler-allowlist`, `search-verification`, `llms-txt`/`llms-structure`, `trailing-slash`, `soft-404`, `semantic-landmark`, `heading-hierarchy`, freshness, `jsonld-retired`, and agent readiness: `entity-fields`, `homepage-type-breadth`, `sitemap-lastmod`, `agent-link-headers`, `agent-webmcp`, `agent-markdown-404`, `agent-llms-guidance`, `agent-trust-pages`; `sitemap-child` (WARN: a child sitemap the site check could not read; INFO: children past the 50th), `redirect-probe` (INFO: port 80 answered 403/429/503, so its redirect to https could not be checked) |
 
 **`external-webfont` (v1.28.0)** flags, in the served JS-disabled HTML, any `<link>` (`rel` stylesheet / preload /
 preconnect / dns-prefetch — the `media="print" onload=…` async loader is still a `rel=stylesheet` link) or inline
@@ -36,6 +36,13 @@ no entry had one, as an INFO. **The robots.txt lists** moved with it: `ChatGPT-U
 `Perplexity-User` fetch a page because a person asked about it, so they left the training list for a
 WARN of their own, joined by `MistralAI-User` and `DuckAssistBot`; `Applebot` joined the answer bots.
 A site that blocks one now draws a WARN it did not draw before, which still blocks nobody by default.
+
+**robots.txt** is read as RFC 9309 has it: consecutive `User-agent` lines share the rules that follow, and of
+the rules that match an arbitrary page the longest wins, Allow on a tie. So `Disallow: /*` blocks the site as
+`Disallow: /` does, and `Allow: /$` beside either opens the homepage alone.
+
+**Greek sites.** Page types, `template-map` patterns and the soft-404 text are matched on the decoded path and
+without accents, so `/κατηγορία/…` is a listing however the URL spells it.
 
 **JSON-LD fields** cover Product, Article, BreadcrumbList and FAQPage, and since v1.30.0 the fields
 Google documents for JobPosting, LocalBusiness, Store, Organization, WebSite, ItemList and a standalone
@@ -92,11 +99,11 @@ jobs:
 
 | Input | Default | Notes |
 |---|---|---|
-| `urls` / `sitemap-url` | `''` | Pages to check (one required). A sitemap **index** is expanded one level. |
-| `fail-on-critical` | `false` | `true` = BLOCK on any CRITICAL (HTTP non-2xx, missing title/h1, or a promoted check). |
-| `max-urls` | `15` | Cap; sampled from the front of the list/sitemap. Partial coverage is noted in the report. |
-| `verify-token` | `''` | Sent as `X-Verify-Source` (+ a benign `_lscache_vary` cookie) **only to the checked host** — clears a Cloudflare/LiteSpeed bot-challenge. |
-| `sitemap-sample` | `10` | URLs spread from first to last across the whole sitemap, checked for a 200 (`sitemap-url-status`). A WAF or transient answer is not counted as dead. `0` = off. |
+| `urls` / `sitemap-url` | `''` | Pages to check. In `urls` a `# note` is skipped to the end of its line (v1.34.0; each of its words was read as a page). Neither set: nothing is checked, and a `::warning` says so. A sitemap **index** is expanded one level, its first 5 children. Each child that fails, holds no sitemap, is itself an index or is past the 5th is a ⚠️ under `### Sitemap` with its reason. |
+| `fail-on-critical` | `false` | `true` = BLOCK on any CRITICAL (HTTP non-2xx, missing title/h1, or a promoted check). `true`/`false` in any case, as for `ai-ua-probe`; any other value takes the default and is named in the report as a ⚠️, and so is a count below that is not a whole number. |
+| `max-urls` | `15` | Cap: your `urls` in their order, then the sitemap's from its front (v1.34.0; the sitemap's came first and could push yours out). Partial coverage is noted in the report. |
+| `verify-token` | `''` | Sent as `X-Verify-Source` (+ a benign `_lscache_vary` cookie) **only to the checked host**, and never over cleartext `http:` unless your own URL for that host is `http:` — clears a Cloudflare/LiteSpeed bot-challenge. |
+| `sitemap-sample` | `10` | URLs spread from first to last across the whole sitemap, checked for a 200 (`sitemap-url-status`). A WAF or transient answer is not counted as dead; when none of them could be read, the row is an ℹ️. `0` = off. |
 | `sample-per-template` | `0` | With `sitemap-url`: K URLs per template instead of the sitemap's front, so the type checks reach product, article and job pages. An index is read to 50 child sitemaps. `max-urls` still caps the run, round-robin, so a cut loses depth before it loses a template. |
 | `template-map` | `''` | `path regex -> label` lines, first match wins, for `sample-per-template`. Without one a template is the first path segment. A line it cannot use is named in the report. |
 | `ai-ua-probe` | `false` | Fetch `/` once per answer-bot user agent (GPTBot, OAI-SearchBot, ClaudeBot, PerplexityBot) without the `verify-token`, and WARN (`ai-ua-blocked`) when a bot is refused where a default fetch is served: robots.txt can allow what an edge rule answers 403. |
@@ -235,6 +242,12 @@ catalog reported as could-not-look), a site that adopted nothing never blocks, a
 never leaves the checked host. 49 targeted mutants of that layer each turn it red. It runs in CI
 (`.github/workflows/seo-aeo-selftest.yml`).
 
+**Sitemaps, robots, the token, inputs.** A site whose sitemap index loses four children: each is named, an
+empty one is not, the page behind an escaped `&amp;` is graded, each URL is fetched once, and `ard.json`
+holding `null` crashes nothing. A looping page beside a healthy one BLOCKS. Twelve robots.txt files pin group
+sharing and precedence. One port answering TLS and plaintext shows the token on the https fetches only, and
+port 80's 403 as an INFO even with `redirect-consistency` promoted.
+
 **Pages that did not load (v1.32.5).** End to end: five pages that each fail to load (two 403s, a
 429, a 503, a port nothing listens on) BLOCK under `fail-on-critical` with the one CRITICAL
 `no-pages-tested`, its line counting each status in the order met, every page still its own ⚠️, no
@@ -264,7 +277,9 @@ one). With the cut switched off, as before v1.29.6, 11 of the 19 go red.
 annotation encoding (all unit-tested by `selftest.mjs`).
 `scripts/agent.mjs` — the agent-readiness analyzers, pure like `checks.mjs`; `check.mjs` fetches
 each origin's agent-facing surface and feeds the responses in.
-`scripts/check.mjs` — CLI: builds the URL list (sitemap expansion + retry), fetches JS-disabled
+`scripts/net.mjs` and `scripts/sitemap.mjs` — input parsing, the token's scope, redirect following, the 50 MiB
+body cap; sitemap expansion. Byte for byte the files in `form-protection` (and `net.mjs` in `contract-check`).
+`scripts/check.mjs` — CLI: builds the URL list (sitemap expansion + retry), fetches each URL once, JS-disabled,
 with one transient-retry + manual redirect probes, renders a per-page report to
 `GITHUB_STEP_SUMMARY` and the job log, annotates each CRITICAL, exits non-zero only on a CRITICAL
 under `fail-on-critical`. `cheerio` is the

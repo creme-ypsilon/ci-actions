@@ -33,12 +33,14 @@ on:
     branches: [main]
     paths:
       - 'a11y-audit/**'
+      - 'linkcheck/scripts/sitemap-urls.py'
       - 'security-baseline/tool-pins.txt'
       - 'security-baseline/scripts/install-pinned.sh'
       - '.github/workflows/a11y-audit-selftest.yml'
   pull_request:
     paths:
       - 'a11y-audit/**'
+      - 'linkcheck/scripts/sitemap-urls.py'
       - 'security-baseline/tool-pins.txt'
       - 'security-baseline/scripts/install-pinned.sh'
       - '.github/workflows/a11y-audit-selftest.yml'

@@ -29,6 +29,7 @@ export const LEGS = {
   gitleaksHistory: { name: 'gitleaks full-history baseline', checks: ['secrets-history'] },
   // secrets-history: what a diff-scoped walk found in a commit the base holds (v1.19.7).
   trufflehog: { name: 'trufflehog verified-live secrets', checks: ['secret-verified', 'secrets-history'] },
+  ignoreTag: { name: 'trufflehog:ignore waivers', checks: ['secret-suppressed'] },   // git log's search of the range for the comment (v1.34.0)
   trufflehogHistory: { name: 'trufflehog verified-live secrets, full history', checks: ['secrets-history'] },
   osv: { name: 'osv-scanner dependency audit', checks: ids(/^sca-/) },
   hadolint: { name: 'hadolint Dockerfile lint', checks: ['dockerfile-lint'] },

@@ -23,6 +23,9 @@
 // Third-party widgets are ignored by all three: a stop that is, sits inside, or contains an <iframe>,
 // `.cf-turnstile`, `.g-recaptcha` or `.h-captcha`. A box of ≤2px (the visually-hidden native checkbox of a
 // custom control, whose <label> carries the ring) is judged by neither obscured nor indicator.
+// document.activeElement stops at an embed's host. The walk goes on through it: inside an open shadow root the
+// inner element is judged; inside an iframe or a closed root nothing can be read, so the stop is skipped (never
+// charged to the host) and Tab is pressed until focus comes out. The cap counts those presses too.
 //
 // NOT here, on purpose: Tab ORDER against visual order (WCAG 2.4.3 — a heuristic with real false
 // positives), a focus trap (the walk simply ends), focus appearance size/contrast (2.4.13 is AAA), and
@@ -35,7 +38,9 @@ export const FOCUS_ORDER = ['skip-link-hidden', 'focus-obscured', 'focus-no-indi
 
 // Reset to "nothing focused, top of the page" so the first Tab lands on the first stop.
 const RESET = () => {
-  if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+  let el = document.activeElement;
+  while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
+  if (el && el !== document.body) el.blur();
   scrollTo(0, 0);
   const sel = getSelection();
   if (sel) sel.removeAllRanges();
@@ -46,16 +51,41 @@ const RESET = () => {
 // transitions, so a skip link that slides in, or a ring that fades in, is read where it ends up.
 const STOP = async (H, a) => {
   const { norm, selectorOf, textOf } = H;
-  const el = document.activeElement;
+  let el = document.activeElement;
+  while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
   if (!el || el === document.body || el === document.documentElement) return { gone: true };
   const ids = (window.__vhFocusIds = window.__vhFocusIds || new WeakMap());
   let id = ids.get(el);
   if (!id) { window.__vhFocusN = (window.__vhFocusN || 0) + 1; id = window.__vhFocusN; ids.set(el, id); }
 
+  // Focus is inside something the page cannot see into: an iframe, or a closed shadow root — known by a host that
+  // takes no focus itself (no tabindex, not editable, not a scroller, which Chromium makes a Tab stop).
+  const frame = /^(IFRAME|FRAME|OBJECT|EMBED)$/.test(el.tagName);
+  const { overflowX, overflowY } = getComputedStyle(el);
+  const scroller = (el.scrollHeight > el.clientHeight && /auto|scroll/.test(overflowY)) || (el.scrollWidth > el.clientWidth && /auto|scroll/.test(overflowX));
+  const closed = !frame && el.tabIndex < 0 && !el.hasAttribute('tabindex') && !el.isContentEditable && !scroller;
+  if (closed) return { id, sel: selectorOf(el), inside: true, closed };
+
+  // The tree the user sees: a slotted element's parent is its slot, a shadow root's is its host.
+  const root = el.getRootNode();
+  const up = (n) => n.assignedSlot || n.parentElement || n.getRootNode().host || null;
+  const within = (n, anc) => { for (let p = n; p; p = up(p)) if (p === anc) return true; return false; };
+  const pathOf = (n) => { const host = n.getRootNode().host; return host ? `${pathOf(host)} >> ${selectorOf(n)}` : selectorOf(n); };
+  // For an element in a shadow tree the hit test has to go in as well: the document answers with the host.
+  const hitAt = (x, y) => {
+    let hit = document.elementFromPoint(x, y);
+    while (root !== document && hit && hit.shadowRoot) {
+      const inner = hit.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === hit) break;
+      hit = inner;
+    }
+    return hit;
+  };
+
   void getComputedStyle(el).boxShadow; // flush style, so a transition started by the focus exists below
-  const running = document.getAnimations().filter((an) => {
+  const running = [...new Set([...document.getAnimations(), ...root.getAnimations()])].filter((an) => {
     const t = an.effect && an.effect.target;
-    return t && (t === el || t.contains(el)) && an.playState === 'running' && an.effect.getComputedTiming().iterations !== Infinity;
+    return t && within(el, t) && an.playState === 'running' && an.effect.getComputedTiming().iterations !== Infinity;
   });
   if (running.length) {
     await Promise.race([Promise.all(running.map((an) => an.finished.catch(() => {}))), new Promise((r) => setTimeout(r, a.waitMs))]);
@@ -80,11 +110,13 @@ const STOP = async (H, a) => {
   const cs = getComputedStyle(el);
   const iw = document.documentElement.clientWidth;
   const ih = innerHeight;
-  const third = !!(el.closest('iframe,.cf-turnstile,.g-recaptcha,.h-captcha') || el.querySelector('iframe,.cf-turnstile,.g-recaptcha,.h-captcha'));
+  const VENDOR = 'iframe,.cf-turnstile,.g-recaptcha,.h-captcha';
+  let third = !!el.querySelector(VENDOR);
+  for (let p = el; p && !third; p = up(p)) third = p.matches(VENDOR);
   const tiny = r.width <= 2 || r.height <= 2;
   const anchor = el.tagName === 'A' && /^#./.test(el.getAttribute('href') || '');
   const inView = (x, y) => x >= 0 && y >= 0 && x < iw && y < ih;
-  const foreign = (hit) => !!hit && hit !== el && !el.contains(hit) && !hit.contains(el);
+  const foreign = (hit) => !!hit && !within(hit, el) && !within(el, hit);
 
   // The five sample points: the centre of the part of the box that is on screen, and four inset corners.
   const vl = Math.max(r.left, 0), vt = Math.max(r.top, 0), vr = Math.min(r.right, iw), vb = Math.min(r.bottom, ih);
@@ -98,18 +130,18 @@ const STOP = async (H, a) => {
   let centreHit = null;
   let centreSampled = false;
   pts.forEach(([x, y], i) => {
-    const hit = document.elementFromPoint(x, y);
+    const hit = hitAt(x, y);
     if (i === 0 && centre) { centreSampled = true; centreHit = hit; }
-    if (foreign(hit)) { covered++; if (!by) by = selectorOf(hit); }
+    if (foreign(hit)) { covered++; if (!by) by = pathOf(hit); }
   });
   let opacity = 1;
-  for (let p = el; p && p.nodeType === 1; p = p.parentElement) opacity *= Number(getComputedStyle(p).opacity);
+  for (let p = el; p; p = up(p)) opacity *= Number(getComputedStyle(p).opacity);
 
   const label = norm(el.getAttribute('aria-label') || (el.tagName === 'INPUT' && /^(submit|button|reset)$/.test(el.type) ? el.value : textOf(el, true)) || el.getAttribute('placeholder') || el.getAttribute('name') || '').slice(0, 40);
   return {
-    id, sel: selectorOf(el), text: label, w: Math.round(r.width), h: Math.round(r.height), third, tiny, anchor,
+    id, sel: pathOf(el), inside: frame, text: label, w: Math.round(r.width), h: Math.round(r.height), third, tiny, anchor,
     onScreen, offViewport: !onScreen, opacity,
-    centreCovered: centreSampled && foreign(centreHit), centreBy: centreHit && foreign(centreHit) ? selectorOf(centreHit) : '',
+    centreCovered: centreSampled && foreign(centreHit), centreBy: centreHit && foreign(centreHit) ? pathOf(centreHit) : '',
     pts: pts.length, covered, by, centreIn: centreSampled,
     outline: cs.outlineStyle !== 'none' && cs.outlineStyle !== 'hidden' && parseFloat(cs.outlineWidth) > 0,
     shadow: cs.boxShadow !== 'none',
@@ -117,7 +149,7 @@ const STOP = async (H, a) => {
 };
 
 export async function runFocus(page, { max = 60, settleMs = 250 } = {}) {
-  const out = { findings: [], notes: [], stats: { stops: 0, skipLink: 0, partlyCovered: 0, thirdParty: 0, offScreen: 0 }, fault: '' };
+  const out = { findings: [], notes: [], stats: { stops: 0, skipLink: 0, partlyCovered: 0, thirdParty: 0, offScreen: 0, unread: 0 }, fault: '' };
   try {
     await inPage(page, RESET);
     let first = null;
@@ -130,8 +162,13 @@ export async function runFocus(page, { max = 60, settleMs = 250 } = {}) {
       const s = await inPage(page, STOP, { waitMs: i === 0 ? settleMs + 150 : settleMs });
       if (!s || s.gone) { ended = true; break; }                // focus left the document
       if (first === null) first = s.id;
-      else if (s.id === first) { ended = true; break; }          // came all the way round
-      if (s.id === prev) { if (++same >= 5) { ended = true; break; } continue; } // inside an iframe / not moving
+      else if (s.id === first && prev !== first) { ended = true; break; } // came all the way round
+      if (s.id === prev) {
+        if (s.inside || ++same < 5) continue; // still inside the embed / not moving yet
+        ended = true;
+        out.notes.push(`focus stayed on ${s.sel} for 5 more presses of Tab, so the walk ended there: nothing after it was checked`);
+        break;
+      }
       same = 0;
       prev = s.id;
       if (seen.has(s.id)) continue;
@@ -148,6 +185,7 @@ export async function runFocus(page, { max = 60, settleMs = 250 } = {}) {
         else if (s.centreCovered) why = `is covered by ${s.centreBy} when focused — a keyboard user presses Tab and sees nothing`;
         if (why) { skipFired = true; out.findings.push({ rule: 'skip-link-hidden', sel: s.sel, text: s.text, detail: `the skip link ${why}` }); }
       }
+      if (s.closed) { out.stats.unread++; continue; }
       if (s.third) { out.stats.thirdParty++; continue; }
       if (s.tiny) continue;
       if (!skipFired) {
@@ -172,5 +210,5 @@ export const FOCUS = {
   order: FOCUS_ORDER,
   own: false,
   run: (c) => runFocus(c.page),
-  tally: (s) => `${s.stops} Tab stop(s), ${s.skipLink ? 'skip link present' : 'no skip link'}, ${s.partlyCovered} partly covered, ${s.thirdParty} third-party skipped`,
+  tally: (s) => `${s.stops} Tab stop(s), ${s.skipLink ? 'skip link present' : 'no skip link'}, ${s.partlyCovered} partly covered, ${s.thirdParty} third-party skipped${s.unread ? `, ${s.unread} closed shadow root(s) not readable` : ''}`,
 };

@@ -152,8 +152,8 @@ export function parseSkillsIndex({ status, headers = {}, body = '' }) {
   try { doc = JSON.parse(String(body).replace(/^﻿/, '')); } catch (e) { return { findings: [f('agent-skills-index', SEV.WARN, `agent-skills index is not valid JSON (${String(e.message).slice(0, 60)})`)], entries: [] }; }
   const findings = [];
   if (ctype(headers) !== 'application/json') findings.push(f('agent-skills-index', SEV.WARN, `agent-skills index served as ${ctype(headers) || 'no content-type'} (want application/json)`));
-  if (!/agentskills\.io\/discovery\//.test(String(doc.$schema || ''))) findings.push(f('agent-skills-index', SEV.WARN, 'agent-skills index has no "$schema" naming the agentskills.io discovery schema'));
-  const skills = Array.isArray(doc.skills) ? doc.skills : null;
+  if (!/agentskills\.io\/discovery\//.test(String(doc?.$schema || ''))) findings.push(f('agent-skills-index', SEV.WARN, 'agent-skills index has no "$schema" naming the agentskills.io discovery schema'));
+  const skills = Array.isArray(doc?.skills) ? doc.skills : null;
   if (!skills || !skills.length) { findings.push(f('agent-skills-index', SEV.WARN, 'agent-skills index lists no skills')); return { findings, entries: [] }; }
   const entries = [];
   skills.forEach((s, i) => {
@@ -197,7 +197,7 @@ export function analyzeArd(primary, alias, host) {
   let doc;
   try { doc = JSON.parse(String(r.body).replace(/^﻿/, '')); } catch (e) { return [f('agent-ard', SEV.WARN, `/.well-known/${name} is not valid JSON (${String(e.message).slice(0, 60)})`)]; }
   const out = [];
-  const entries = Array.isArray(doc.entries) ? doc.entries : null;
+  const entries = Array.isArray(doc?.entries) ? doc.entries : null;
   if (!entries || !entries.length) out.push(f('agent-ard', SEV.WARN, `/.well-known/${name} has no entries`));
   (entries || []).forEach((e, i) => {
     const errs = [];

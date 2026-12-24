@@ -45,6 +45,10 @@ const RETIRED_RICH_RESULT = new Set(['FAQPage', 'HowTo']); // valid schema, no r
 
 const f = (id, sev, msg) => ({ id, sev, msg });
 const norm = (u) => { try { const x = new URL(u); return (x.origin + x.pathname).replace(/\/+$/, '') || x.origin; } catch { return null; } };
+// Case and accents folded, so ΝΈΑ, νέα and νεα are one word.
+const fold = (s) => String(s || '').normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase();
+// A URL's path as a person reads it: a Greek slug arrives percent-encoded.
+const readable = (path) => { try { return decodeURIComponent(path).normalize('NFC'); } catch { return path; } };
 const isAbsHttp = (u) => /^https?:\/\//i.test(u || '');
 const validLangTag = (t) => /^[a-z]{2,3}(-[A-Za-z0-9]{1,8})*$/i.test(t || '');
 const validHreflang = (t) => t === 'x-default' || validLangTag(t);
@@ -106,11 +110,11 @@ export function inferPageType(url, $, types) {
   if (types.has('Article') || types.has('BlogPosting') || types.has('NewsArticle')) return 'article';
   if (types.has('ItemList') || types.has('CollectionPage')) return 'listing';
   if (types.has('LocalBusiness') || types.has('Store') || types.has('ContactPage')) return 'contact';
-  const p = '/' + seg.join('/').toLowerCase();
-  if (/(^|\/)(product|products|produkt|produit|προϊόν)\//.test(p)) return 'product';
-  if (/(^|\/)(shop|category|product-category|categoria|categorie|κατηγορία|katigoria|collections?)(\/|$)/.test(p)) return 'listing';
-  if (/(^|\/)(blog|news|article|post|actualites|nea|νέα)\//.test(p)) return 'article';
-  if (/(^|\/)(contact|contact-us|epikoinwnia|epikoinonia|επικοινωνία|impressum|kontakt)(\/|$)/.test(p)) return 'contact';
+  const p = fold(readable('/' + seg.join('/')));   // the patterns below are folded too: no accents
+  if (/(^|\/)(product|products|produkt|produit|προιον)\//.test(p)) return 'product';
+  if (/(^|\/)(shop|category|product-category|categoria|categorie|κατηγορια|katigoria|collections?)(\/|$)/.test(p)) return 'listing';
+  if (/(^|\/)(blog|news|article|post|actualites|nea|νεα)\//.test(p)) return 'article';
+  if (/(^|\/)(contact|contact-us|epikoinwnia|epikoinonia|επικοινωνια|impressum|kontakt)(\/|$)/.test(p)) return 'contact';
   return 'generic';
 }
 function expectedTypesFor(pt) {
@@ -175,7 +179,7 @@ export function analyzePage(input) {
   // T0.1 — reachability. A non-2xx CONTENT response is a real defect; skip the rest
   // (a 404/500 body has its own title/h1 we must not also grade).
   if (!(status >= 200 && status < 300)) {
-    add(f('http-200', SEV.CRIT, `returned HTTP ${status} (expected 2xx)`));
+    add(f('http-200', SEV.CRIT, `returned HTTP ${status}${input.redirectFault ? `, ${input.redirectFault}` : ''} (expected 2xx)`));
     return out;
   }
   add(f('http-200', SEV.OK, `HTTP ${status}`));
@@ -226,7 +230,8 @@ export function analyzePage(input) {
   // ---- indexability: noindex / nofollow via meta robots + X-Robots-Tag header (T1/T2) ----
   const robotsMeta = lower($('meta[name="robots"]').attr('content')) + ' ' + lower($('meta[name="googlebot"]').attr('content'));
   const xRobots = lower(headers['x-robots-tag']);
-  const robotsAll = robotsMeta + ' ' + xRobots;
+  // `max-image-preview:none` limits a preview; its value is not the `none` directive.
+  const robotsAll = (robotsMeta + ' ' + xRobots).replace(/\bmax-[a-z-]+\s*:\s*[\w-]+/g, ' ');
   out.noindex = /\bnoindex\b|\bnone\b/.test(robotsAll);
   if (out.noindex) add(f('noindex', SEV.WARN, `page is NOINDEX (${/\bnone\b/.test(robotsAll) ? 'none' : 'noindex'}${xRobots.includes('noindex') ? ', via X-Robots-Tag header' : ', via meta robots'}) — it will be dropped from search; intentional?`));
   if (/\bnofollow\b/.test(robotsAll)) add(f('nofollow', SEV.WARN, 'page-level nofollow on robots directive — all links on this page are not followed'));
@@ -344,7 +349,7 @@ export function analyzePage(input) {
 
   // ---- soft-404 (T2, conservative) ----
   const pt = inferPageType(finalUrl, $, new Set());
-  if (pt !== 'home' && /\b(404|not found|page not found|σελίδα δεν βρέθηκε|seite nicht gefunden|page introuvable)\b/i.test(headTitle + ' ' + realH1s.first().text())) {
+  if (pt !== 'home' && /(?<![\p{L}\p{N}_])(404|not found|page not found|σελιδα δεν βρεθηκε|seite nicht gefunden|page introuvable)(?![\p{L}\p{N}_])/u.test(fold(headTitle + ' ' + realH1s.first().text()))) {
     add(f('soft-404', SEV.WARN, 'title/h1 looks like an error page served with HTTP 200 (possible soft-404)'));
   }
 
@@ -436,7 +441,7 @@ function validateLdFields(nodes, pageType = 'generic') {
         const offers = [].concat(n.offers || []);
         for (const o of offers) {
           if (!(has(o, 'price') || has(o, 'priceSpecification') || has(o, 'lowPrice'))) out.push(f('jsonld-fields', SEV.WARN, 'Product offer missing price/priceSpecification'));
-          if (!has(o, 'priceCurrency') && !has(o.priceSpecification || {}, 'priceCurrency')) out.push(f('jsonld-fields', SEV.WARN, 'Product offer missing priceCurrency'));
+          if (!has(o, 'priceCurrency') && !has(o?.priceSpecification, 'priceCurrency')) out.push(f('jsonld-fields', SEV.WARN, 'Product offer missing priceCurrency'));
         }
       } else if (t === 'Article' || t === 'BlogPosting' || t === 'NewsArticle') {
         const miss = ['headline', 'datePublished'].filter((p) => !has(n, p));
@@ -447,14 +452,14 @@ function validateLdFields(nodes, pageType = 'generic') {
         // a 1-item breadcrumb is normal on a homepage — only flag thin breadcrumbs on inner pages
         if (items.length < 2 && pageType !== 'home') out.push(f('jsonld-fields', SEV.WARN, 'BreadcrumbList has <2 itemListElement entries (no rich result)'));
         items.forEach((li, idx, arr) => {
-          if (!has(li, 'name') && !has(li.item || {}, 'name')) out.push(f('jsonld-fields', SEV.WARN, `breadcrumb item ${idx + 1} missing name`));
+          if (!has(li, 'name') && !has(li?.item, 'name')) out.push(f('jsonld-fields', SEV.WARN, `breadcrumb item ${idx + 1} missing name`));
           if (idx < arr.length - 1 && !has(li, 'item')) out.push(f('jsonld-fields', SEV.WARN, `breadcrumb item ${idx + 1} missing item URL`));
         });
       } else if (t === 'JobPosting') {
         const miss = ['title', 'description', 'datePosted', 'hiringOrganization', 'validThrough'].filter((p) => !has(n, p));
         if (!has(n, 'jobLocation') && !has(n, 'jobLocationType')) miss.push('jobLocation/jobLocationType');
         if (miss.length) out.push(f('jsonld-fields', SEV.WARN, `JobPosting JSON-LD missing ${miss.join(', ')}`));
-      } else if (LD_REQUIRED[t]) {
+      } else if (Object.hasOwn(LD_REQUIRED, t)) {
         const miss = LD_REQUIRED[t].filter((p) => !has(n, p));
         if (miss.length) out.push(f('jsonld-fields', SEV.WARN, `${t} JSON-LD missing ${miss.join(', ')}`));
       } else if (t === 'Offer') {
@@ -473,22 +478,39 @@ function validateLdFields(nodes, pageType = 'generic') {
 
 // ---------- site-level analyzers (pure; CLI feeds them fetched text) ----------
 
+// A rule's path against a URL's: a prefix, `*` any run of characters, a final `$` the end (RFC 9309
+// §2.2.3). Matched part by part, never as a RegExp: the pattern is the site's text.
+function robotsPathMatches(rule, path) {
+  const anchored = rule.endsWith('$');
+  const [first, ...rest] = (anchored ? rule.slice(0, -1) : rule).split('*');
+  if (!path.startsWith(first)) return false;
+  let at = first.length;
+  if (anchored && !rest.length) return at === path.length;
+  const last = anchored ? rest.pop() : '';
+  for (const part of rest) { const i = path.indexOf(part, at); if (i < 0) return false; at = i + part.length; }
+  return !anchored || (path.length - last.length >= at && path.endsWith(last));
+}
+
 // RFC-9309-ish group resolver: most-specific UA group wins (NOT additive); a group whose
 // root '/' verdict is Disallow blocks that bot. Returns { groups, blocked:{bot->true} }.
 export function parseRobotsTxt(txt) {
-  const groups = {}; let cur = null;
+  const groups = Object.create(null);   // no inherited keys: a group may be named `constructor`
+  let run = [], open = false;           // the User-agent lines the next rules belong to
   const sitemaps = [];
   for (const rawLine of String(txt).split(/\r?\n/)) {
     const line = rawLine.replace(/#.*/, '').trim(); if (!line) continue;
     const m = line.match(/^([a-z-]+)\s*:\s*(.*)$/i); if (!m) continue;
     const key = m[1].toLowerCase(), val = m[2].trim();
-    if (key === 'user-agent') { const k = val.toLowerCase(); cur = groups[k] = groups[k] || []; }
+    // RFC 9309 §2.2.1: consecutive User-agent lines share the rules that follow; only a rule ends the run.
+    if (key === 'user-agent') { const k = val.toLowerCase(); if (!open) run = []; open = true; run.push(groups[k] = groups[k] || []); }
     else if (key === 'sitemap') sitemaps.push(val);
-    else if ((key === 'allow' || key === 'disallow') && cur) cur.push({ type: key, path: val });
+    else if (key === 'allow' || key === 'disallow') { open = false; for (const g of new Set(run)) g.push({ type: key, path: val }); }
   }
-  // Is path '/' disallowed for this UA token? RFC-9309: pick the ONE most-specific
-  // matching group (groups are not additive); only rules whose path prefixes '/'
-  // (i.e. '' or '/') affect the root; longest path wins, Allow beats Disallow on a tie.
+  // Is the site as a whole disallowed for this UA token? RFC 9309: pick the ONE most-specific matching
+  // group (groups are not additive); of its rules that match a page, the longest path wins, Allow on a
+  // tie. The site is blocked when three pages nobody wrote a rule for all are, unlike enough that no
+  // partial rule (`/*-`, `/s`, `/*page`) matches all three. So `/`, `/*` and `*` block it; `/$` or `/shop/` do not.
+  const SAMPLE_PAGES = ['/0', '/~q7', '/Zx/9.y'];
   const rootBlocked = (uaToken) => {
     const tok = uaToken.toLowerCase();
     // RFC 9309 §2.2.1: match the product token case-insensitively. We pass canonical
@@ -499,14 +521,14 @@ export function parseRobotsTxt(txt) {
     let key = Object.keys(groups).find((g) => g === tok);
     if (!key && groups['*']) key = '*';
     if (!key) return false; // no matching group → allowed
-    const candidates = groups[key].filter((r) => r.path === '' || r.path === '/');
-    if (!candidates.length) return false;
-    let best = candidates[0];
-    for (const r of candidates.slice(1)) {
-      if (r.path.length > best.path.length) best = r;
-      else if (r.path.length === best.path.length && r.type === 'allow') best = r;
-    }
-    return best.type === 'disallow' && best.path === '/'; // "Disallow:" (empty) = allow-all
+    return SAMPLE_PAGES.every((page) => {
+      let best = null;
+      for (const r of groups[key]) {
+        if (!r.path || !robotsPathMatches(r.path, page)) continue;   // an empty rule says nothing
+        if (!best || r.path.length > best.path.length || (r.path.length === best.path.length && r.type === 'allow')) best = r;
+      }
+      return !!best && best.type === 'disallow';
+    });
   };
   return { groups, sitemaps, rootBlocked };
 }
@@ -523,8 +545,7 @@ export function analyzeRobots({ status, body }) {
   }
   const robots = parseRobotsTxt(body);
   // blanket block of all crawlers
-  const star = robots.groups['*'] || [];
-  if (star.some((r) => r.type === 'disallow' && r.path === '/') && !star.some((r) => r.type === 'allow' && r.path === '/')) {
+  if (robots.rootBlocked('*')) {
     findings.push(f('robots-txt', SEV.WARN, 'robots.txt has "User-agent: * / Disallow: /" — blocks ALL crawlers site-wide (intentional only for staging)'));
   }
   if (robots.sitemaps.length === 0) findings.push(f('robots-sitemap-directive', SEV.WARN, 'robots.txt has no Sitemap: directive'));
@@ -563,7 +584,7 @@ export function parseTemplateMap(text) {
 // A URL's template: the first rule that matches, else its first path segment.
 export function templateOf(url, rules = []) {
   let p = '/'; try { p = new URL(url).pathname; } catch { /* the root group */ }
-  const hit = rules.find((r) => r.re.test(p));
+  const hit = rules.find((r) => r.re.test(p) || r.re.test(readable(p)));
   return hit ? hit.label : (p.split('/').filter(Boolean)[0] || '/');
 }
 // K URLs per template, spread across each group. Round-robin over the groups, so a max-urls cut
@@ -630,6 +651,11 @@ export function analyzeRedirects(probes) {
   const out = [];
   for (const p of probes) {
     if (!p || p.error) continue;
+    // Asked without the token (it never goes over cleartext http), so a WAF's refusal is not a verdict.
+    if (p.label === 'http' && p.chain.length && [403, 429, 503].includes(p.chain[0].status)) {
+      out.push(f('redirect-probe', SEV.INFO, `http://${p.host} answered HTTP ${p.chain[0].status}, so its redirect to https could not be checked (the probe carries no verify-token over http)`));
+      continue;
+    }
     if (p.label === 'http' && p.chain.length && p.chain[0].status === 200) out.push(f('redirect-consistency', SEV.WARN, `http://${p.host} serves 200 without redirecting to https`));
     if (p.chain.length > 2) out.push(f('redirect-consistency', SEV.WARN, `${p.variant} takes ${p.chain.length} hops to resolve (redirect chain) — collapse to one hop`));
     const urls = p.chain.map((c) => c.url);

@@ -48,3 +48,22 @@ jobs:
           TITLE: ${{ github.event.issue.title }}
         # ok: gha-script-injection
         run: echo "title is $TITLE"
+      # A quoted ref is the same ref.
+      # ruleid: gha-unpinned-third-party-action
+      - uses: "example/quoted@v2"
+      # ruleid: gha-unpinned-third-party-action
+      - uses: 'example/quoted/sub@main'
+      # ok: gha-unpinned-third-party-action
+      - uses: "example/quoted@0123456789abcdef0123456789abcdef01234567"
+      # ok: gha-unpinned-third-party-action
+      - uses: "actions/checkout@v7"
+      # A dispatch input or a reusable workflow's input is text its caller wrote.
+      # ruleid: gha-script-injection
+      - run: echo "tag ${{ inputs.tag }}"
+      # Wherever in the expression the context stands, a '{0}' before it included.
+      # ruleid: gha-script-injection
+      - run: echo "${{ format('{0}', github.event.issue.title) }}"
+      # ruleid: gha-script-injection
+      - run: echo "${{ steps.x.outputs.tag || github.head_ref }}"
+      # ok: gha-script-injection
+      - run: echo "${{ steps.x.outputs.tag }} is not github.event.issue.title"

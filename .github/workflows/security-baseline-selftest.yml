@@ -20,6 +20,8 @@ on:
     branches: [main]
     # deps-currency's engine.mjs: the self-test holds tiers.mjs's restated repoRelative() to it (v1.29.7).
     paths: ['security-baseline/**', 'deps-currency/scripts/engine.mjs', '.github/workflows/security-baseline-selftest.yml']
+  pull_request:
+    paths: ['security-baseline/**', 'deps-currency/scripts/engine.mjs', '.github/workflows/security-baseline-selftest.yml']
   workflow_dispatch: {}
 
 permissions:
@@ -35,6 +37,10 @@ jobs:
       - name: Offline tier-engine self-test
         working-directory: security-baseline
         run: node scripts/selftest.mjs
+      # Which files each leg is handed, and how the inputs are read (v1.34.0).
+      - name: Offline scope and inputs self-test
+        working-directory: security-baseline
+        run: node scripts/selftest-scope.mjs
 
   rules-selftest:
     runs-on: ubuntu-latest
@@ -55,6 +61,11 @@ jobs:
         working-directory: security-baseline
         env: { SEMGREP_SEND_METRICS: 'off' }
         run: bash scripts/selftest-nosem.sh
+      # A file semgrep takes no language from, or reads as a flag, is left out of its scan without a word (v1.34.0).
+      - name: The real semgrep reads what scan.mjs hands it (staged .astro/.mts copies, a dash in a name, severities)
+        working-directory: security-baseline
+        env: { SEMGREP_SEND_METRICS: 'off' }
+        run: bash scripts/selftest-semgrep.sh
 
   self-scan-smoke:
     runs-on: ubuntu-latest
@@ -71,7 +82,15 @@ jobs:
           fail-on-critical: 'false'
           enable-secrets-history: 'false'
           verified-secrets: 'off'
-      # Every scanner leg must LOOK on a healthy runner. The step above cannot show that: with
+      # The run above turned trufflehog off, so the action installed none (v1.34.0). The steps below call it.
+      - name: A scanner turned off is not installed; install it for the steps below
+        run: |
+          if [ -e /usr/local/bin/trufflehog ]; then
+            echo "::error title=security-baseline self-test::verified-secrets: off, and the action installed trufflehog"
+            exit 1
+          fi
+          bash security-baseline/scripts/install-pinned.sh trufflehog
+      # Every scanner leg must LOOK on a healthy runner. The self-scan cannot show that: with
       # fail-on-critical: false a FAULT exits 0 too. So scan again with the scanners it installed, in
       # both scopes (trufflehog on the diff), and fail on any leg that could not look or a crash. The
       # selftest's stubs prove the classification; this is the one run of REAL scanner output through
@@ -103,7 +122,7 @@ jobs:
         run: bash security-baseline/scripts/selftest-pr-shape.sh
 
   # Every tool the action installs is checked against a SHA-256 before it is installed (v1.21.0).
-  # self-scan-smoke above installs every pin through action.yml; this job proves the other half:
+  # self-scan-smoke above installs the pins it needs through action.yml; this job proves the other half:
   # a digest that does not match fails the ACTION's step and installs nothing. It runs the action
   # first, on a fresh runner (asserted), so what it finds afterwards is what the action did; then
   # selftest-pins.sh tests the installer itself against the real assets and the lock.

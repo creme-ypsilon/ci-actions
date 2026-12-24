@@ -55,12 +55,30 @@ verdict_reached=0
 # path, and a name bash imported from the environment must never reach its rm -rf.
 workdir=""
 finish() { verdict_reached=1; exit "$1"; }
+# `true` in any case enforces: when only the exact word did, `True` was report-only and nothing said so.
+enforcing() { case "${FAIL_ON_VIOLATIONS:-false}" in [Tt][Rr][Uu][Ee]) return 0 ;; esac; return 1; }
+
+# The audited page's own text reaches the log, and the runner reads a workflow command (`::error::`,
+# `::add-mask::`) wherever a line starts with one, leading spaces or not. Between these two it reads
+# none until it sees the token again, which is random and new each time.
+resume_word=""
+commands_off() {
+  [ "${GITHUB_ACTIONS:-}" = "true" ] || return 0
+  resume_word=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+  if [ "${#resume_word}" -ne 32 ]; then resume_word=""; crash "no random bytes from /dev/urandom, so page text could not be kept from issuing workflow commands. No page was audited."; fi
+  printf '::stop-commands::%s\n' "$resume_word"
+}
+commands_on() {   # the leading newline: the output before it may not end in one
+  [ -n "$resume_word" ] || return 0
+  printf '\n::%s::\n' "$resume_word"
+  resume_word=""
+}
 
 report_fault() {   # $1 = one-line reason
   note ""
   note "- ❌ **a11y-audit crashed** — the GATE faulted. This is not a verdict on the page."
   note "  - $1"
-  if [ "${FAIL_ON_VIOLATIONS:-false}" = "true" ]; then
+  if enforcing; then
     note "  - \`fail-on-violations: true\` → exiting **1** (conservative for an enforcing caller)."
   else
     note "  - \`fail-on-violations: false\` → exiting **0** — a tool fault must not newly-block a report-mode caller."
@@ -72,26 +90,33 @@ report_fault() {   # $1 = one-line reason
 # Report a tool fault and exit under the caller's enforcement setting.
 crash() {
   report_fault "$1"
-  if [ "${FAIL_ON_VIOLATIONS:-false}" = "true" ]; then finish 1; else finish 0; fi
+  if enforcing; then finish 1; else finish 0; fi
 }
 
 on_exit() {
   rc=$?
-  # The work dir holds the token header and the pa11y-ci config, which carries the
-  # token too, so it goes on EVERY path: verdict, crash, abort. `|| true`: the tail
+  commands_on
+  # The work dir holds the pa11y-ci config, which carries the token, so it goes on EVERY path: verdict, crash, abort. `|| true`: the tail
   # of this script runs under errexit, and a failed rm must not replace $rc.
   if [ -n "${workdir:-}" ]; then rm -rf "$workdir" 2>/dev/null || true; fi
   # A verdict was reached — pass its status through untouched.
   if [ "$verdict_reached" -eq 1 ]; then exit "$rc"; fi
   report_fault "unexpected exit $rc before any verdict was reached (unbound variable under \`set -u\`, an errexit abort, or a fatal signal)"
-  if [ "${FAIL_ON_VIOLATIONS:-false}" = "true" ]; then exit 1; fi
+  if enforcing; then exit 1; fi
   exit 0
 }
 trap on_exit EXIT
 
 STANDARD="${STANDARD:-WCAG2AA}"
 RUNNER="${RUNNER:-axe htmlcs}"
-FAIL_ON_VIOLATIONS="${FAIL_ON_VIOLATIONS:-false}"
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Neither true nor false stays report-only, and the run says so. %q keeps the value on one line.
+fov_unread=""
+case "${FAIL_ON_VIOLATIONS:-false}" in
+  [Tt][Rr][Uu][Ee]|[Ff][Aa][Ll][Ss][Ee]) ;;
+  *) fov_unread="fail-on-violations is neither true nor false ($(printf '%q' "$FAIL_ON_VIOLATIONS")), so this run is report-only"
+     printf 'a11y-audit: %s\n' "$fov_unread" >&2 ;;
+esac
 MAX_URLS="${MAX_URLS:-25}"
 GRADE_BEHIND_DIALOG="${GRADE_BEHIND_DIALOG:-report}"
 case "$GRADE_BEHIND_DIALOG" in report|block|off) ;; *) crash "grade-behind-dialog must be report, block or off, got $(printf '%q' "$GRADE_BEHIND_DIALOG"). No page was audited." ;; esac
@@ -101,59 +126,80 @@ case "$GRADE_BEHIND_DIALOG" in report|block|off) ;; *) crash "grade-behind-dialo
 # ran. %q keeps a newline in the value from starting a line of its own in the log.
 case "$MAX_URLS" in ''|*[!0-9]*) crash "max-urls must be a whole number, got $(printf '%q' "$MAX_URLS"). No page was audited." ;; esac
 
-# Everything this script writes goes in a private dir: the token header curl
-# reads, the pa11y-ci config (which carries the token too) and pa11y-ci's log.
+# Everything this script writes goes in a private dir: the URL lists, the pa11y-ci
+# configs (which carry the token) and pa11y-ci's log.
 # mktemp -d makes it 0700 and on_exit removes it. Before v1.15.1 the config and
 # the log were fixed /tmp paths, written under the default umask (world-readable)
 # and never removed. The explicit template is what makes macOS honour $TMPDIR;
 # a bare `mktemp -d` there ignores it.
-workdir=$(mktemp -d "${TMPDIR:-/tmp}/a11y-audit.XXXXXX") || crash "mktemp -d failed, so there is no private work dir for the token header and the pa11y-ci config. No page was audited."
+workdir=$(mktemp -d "${TMPDIR:-/tmp}/a11y-audit.XXXXXX") || crash "mktemp -d failed, so there is no private work dir for the pa11y-ci config, which carries the token. No page was audited."
 
-# Header for sitemap fetch (pa11y gets it via the config below).
-# The token goes to curl as `-H @file` from a mode-600 file, never as
-# `-H "X-Verify-Source: $VERIFY_TOKEN"`: argv is world-readable (`ps`, /proc) to
-# every process on the runner, and an argv-logging wrapper on PATH records it.
-# `export -n` then keeps it out of the environment pa11y-ci, Chromium and their
-# npm dependencies inherit. The shell variable survives it — the config below is
-# its only other reader — and nothing downstream reads the env var.
-# NOTE: this curl has NO -L, so a 3xx on the sitemap is not followed and the
-# token can never be replayed to a redirect target (curl re-sends a custom -H
-# across a cross-host redirect — it strips only Cookie/Authorization). Keep it
-# that way: do NOT add -L here, or the token would leak to the redirect host.
-hdr=()
-if [ -n "${VERIFY_TOKEN:-}" ]; then
-  ( umask 077; printf 'X-Verify-Source: %s\n' "$VERIFY_TOKEN" > "$workdir/token-header" ) ||
-    crash "could not write the token header file. No page was audited."
-  hdr=(-H "@$workdir/token-header")
-  export -n VERIFY_TOKEN
-fi
+# `export -n` keeps the token out of the environment pa11y-ci, Chromium and their npm
+# dependencies inherit; the shell variable survives it. A job-level VERIFY_HOMEPAGE_TOKEN,
+# the name the expander reads, goes the same way: only the `verify-token` input counts here.
+export -n VERIFY_TOKEN
+unset VERIFY_HOMEPAGE_TOKEN
 
-# Build the URL list (sitemap expansion + explicit urls).
-# ${hdr[@]+…}: bash 3.2 treats "${hdr[@]}" on an EMPTY array as unbound under
-# `set -u`, which killed this command substitution when no token was set — the
-# sitemap then yielded no URLs and the run reported a clean skip.
-urls=""
+# max-urls 0 audits nothing, so it reads no sitemap either.
+case "$MAX_URLS" in *[!0]*) ;; *) SITEMAP_URL="" URLS="" ;; esac
+
+# The sitemap, through the repo's one expander: it follows redirects hop by hop with the token on
+# the sitemap's own host only, reads indexes, and refuses hostile XML. The token is in that one
+# process's environment, never an argv. LINKCHECK_HOST would widen the token's hosts.
+: > "$workdir/sitemap-urls.txt"
+sitemap_unread=0
 if [ -n "${SITEMAP_URL:-}" ]; then
-  urls=$(curl -fsS --max-time 30 ${hdr[@]+"${hdr[@]}"} "$SITEMAP_URL" 2>/dev/null | grep -oE '<loc>[^<]+</loc>' | sed -e 's#<loc>##g' -e 's#</loc>##g')
+  ( unset LINKCHECK_HOST
+    VERIFY_HOMEPAGE_TOKEN="${VERIFY_TOKEN:-}" python3 "$here/../../linkcheck/scripts/sitemap-urls.py" "$SITEMAP_URL" \
+  ) > "$workdir/sitemap-urls.txt" 2> "$workdir/sitemap-log.txt"
+  sitemap_rc=$?
+  if [ -s "$workdir/sitemap-log.txt" ]; then
+    commands_off
+    sed 's/^/sitemap: /' "$workdir/sitemap-log.txt"
+    commands_on
+  fi
+  sitemap_unread=$(grep -c '^WARN: ' "$workdir/sitemap-log.txt")
+  if [ "$sitemap_rc" -ne 0 ]; then
+    crash "the sitemap expander exited $sitemap_rc (python3 missing, or a fault in it; its output is in the log). No page was audited."
+  fi
+  # A sitemap that was asked for and gave nothing is a fault, beside explicit urls too:
+  # read as "no URLs to audit" it passed an enforcing caller with no page audited.
+  if ! grep -q . "$workdir/sitemap-urls.txt"; then
+    if [ "$sitemap_unread" -gt 0 ]; then
+      crash "\`sitemap-url\` gave no page to audit: $sitemap_unread sitemap file(s) could not be read (each is named in the log, with the reason). No page was audited."
+    fi
+    crash "\`sitemap-url\` gave no page to audit: it was read, and lists none. No page was audited."
+  fi
 fi
-if [ -n "${URLS:-}" ]; then
-  urls=$(printf '%s\n%s\n' "$urls" "$URLS")
-fi
-# The cut reads to the end. Until v1.29.10 it was `head -n`, which exits at its count
-# while sort is still writing: on GitHub's runners, which ignore SIGPIPE, a list past
-# the pipe's 64 KiB (about a thousand sitemap URLs) left "sort: write failed: 'standard
-# output': Broken pipe" in the caller's log. awk, not sed `1,Np`, which prints a line at
-# 0 where head printed none: for every count head could read, the list is byte-identical.
-urls=$(printf '%s\n' "$urls" | tr ' ' '\n' | sed '/^$/d' | sort -u | awk -v cap="$MAX_URLS" 'NR <= cap + 0')
+
+# The explicit urls first, then the sitemap's, each once, cut at max-urls, so a sitemap never crowds
+# out a URL the caller named. To YAML a `# note` inside a `urls: |` block is text: it is dropped, to the
+# end of its line. Every reader reads to the end: a runner ignores SIGPIPE, and one that
+# stops early leaves "Broken pipe" in the caller's log (v1.29.10).
+printf '%s\n' "${URLS:-}" | sed -E 's/(^|[[:space:]])#.*//' | tr '[:space:]' '\n' | cat - "$workdir/sitemap-urls.txt" | awk 'NF && !seen[$0]++' > "$workdir/all-urls.txt"
+awk -v cap="$MAX_URLS" 'NR <= cap + 0' "$workdir/all-urls.txt" > "$workdir/urls.txt"
+total=$(awk 'END { print NR }' "$workdir/all-urls.txt")
+count=$(awk 'END { print NR }' "$workdir/urls.txt")
 
 note "## ♿ a11y-audit"
-if [ -z "$urls" ]; then note "- no URLs to audit — skipped"; finish 0; fi
-count=$(printf '%s\n' "$urls" | wc -l | tr -d ' ')
-note "- standard: \`$STANDARD\` · runners: \`$RUNNER\` · URLs: $count"
+if [ -n "$fov_unread" ]; then note "- ⚠️ $fov_unread"; fi
+if [ "$count" -eq 0 ]; then
+  # Green, and it guards nothing: inputs that came out empty read like a pass unless it is said out loud.
+  # `max-urls: 0` asks for it.
+  if [ -z "$(printf '%s' "$MAX_URLS" | tr -d 0)" ]; then note "- no URLs to audit — skipped"; finish 0; fi
+  note "- ⚠️ no URLs to audit — skipped: neither \`urls\` nor \`sitemap-url\` is set"
+  if [ "${GITHUB_ACTIONS:-}" = "true" ]; then echo "::warning title=a11y-audit::neither urls nor sitemap-url is set, so no page was audited"; fi
+  finish 0
+fi
+if [ "$count" -lt "$total" ]; then shown="$count of $total audited (\`max-urls: $MAX_URLS\`)"; else shown="$count"; fi
+note "- standard: \`$STANDARD\` · runners: \`$RUNNER\` · URLs: $shown"
+if [ "$sitemap_unread" -gt 0 ]; then
+  note "- ⚠️ $sitemap_unread sitemap file(s) could not be read, so any page listed only there is missing from this audit (each is named in the log)"
+fi
 
-# Generate the pa11y-ci config (JSON).
-runners_json=$(printf '"%s",' $RUNNER | sed 's/,$//')
-urls_json=$(printf '%s\n' "$urls" | sed 's#.*#"&"#' | paste -sd, -)
+# The two pa11y-ci configs (JSON): the audit, and the second pass below. Written by node, so a quote
+# or a backslash in a URL, the standard or the token stays inside its string.
+#
 # headers: a dummy `_lscache_vary` cookie makes LiteSpeed "Guest Mode" SKIP its
 # first-visit JS reload — the client only reloads when that cookie is absent, and
 # on a cookie-less CI runner the reload navigates mid-audit and throws "Execution
@@ -179,9 +225,7 @@ urls_json=$(printf '%s\n' "$urls" | sed 's#.*#"&"#' | paste -sd, -)
 # note are not the lock's: a lock that moves pa11y or pa11y-ci is measured again
 # before it ships. (`_lscache_vary=1` is a public literal, not a secret; only
 # X-Verify-Source is sensitive.)
-hdr_pairs='"Cookie": "_lscache_vary=1"'
-[ -n "${VERIFY_TOKEN:-}" ] && hdr_pairs="$hdr_pairs, \"X-Verify-Source\": \"$VERIFY_TOKEN\""
-headers_json="\"headers\": { $hdr_pairs }, "
+#
 # levelCapWhenNeedsReview: cap axe "incomplete" (needsFurtherReview) findings
 # to a warning. axe emits these when it CAN'T determine pass/fail automatically
 # (e.g. text over a position:fixed overlay, gradients, bg images) — they are
@@ -189,16 +233,31 @@ headers_json="\"headers\": { $hdr_pairs }, "
 # them (DISCIPLINES.md: mechanical → gate, judgment → advisory). Confirmed
 # axe violations + htmlcs errors still report as errors and block.
 # wait: a short settle so any post-load entrance animation finishes first.
-# umask 077: the config carries the token, so it is mode 600 inside the 0700 dir.
+# http-status-runner.cjs goes first in both: a page the server answered with an error is not audited.
+# umask 077: the config carries the token, so it is mode 600 inside the 0700 dir, and node gets the
+# token in its own environment, never its argv.
 ( umask 077
-cat > "$workdir/pa11y-ci.json" <<EOF
-{ "defaults": { ${headers_json}"standard": "$STANDARD", "runners": [$runners_json], "timeout": 60000,
-    "wait": 3000,
-    "levelCapWhenNeedsReview": "warning",
-    "chromeLaunchConfig": { "args": ["--no-sandbox", "--disable-dev-shm-usage"] } },
-  "urls": [ $urls_json ] }
-EOF
-)
+  VERIFY_TOKEN="${VERIFY_TOKEN:-}" STANDARD="$STANDARD" RUNNER="$RUNNER" node - "$workdir" "$here" <<'JS'
+const fs = require('fs');
+const [dir, here] = process.argv.slice(2);
+const { VERIFY_TOKEN: token, STANDARD: standard, RUNNER } = process.env;
+const urls = fs.readFileSync(`${dir}/urls.txt`, 'utf8').split('\n').filter(Boolean);
+const write = (name, runners) => fs.writeFileSync(`${dir}/${name}`, JSON.stringify({
+  defaults: {
+    headers: { Cookie: '_lscache_vary=1', ...(token ? { 'X-Verify-Source': token } : {}) },
+    standard,
+    runners: [`${here}/http-status-runner.cjs`, ...runners],
+    timeout: 60000,
+    wait: 3000,
+    levelCapWhenNeedsReview: 'warning',
+    chromeLaunchConfig: { args: ['--no-sandbox', '--disable-dev-shm-usage'] },
+  },
+  urls,
+}, null, 1));
+write('pa11y-ci.json', RUNNER.split(/\s+/).filter(Boolean));
+write('behind-dialog.json', [`${here}/behind-dialog-runner.cjs`]);
+JS
+) || crash "could not write the pa11y-ci config (node missing, or an unwritable work dir). No page was audited."
 
 # Run pa11y-ci, capturing the log so we can tell a flaky *run* error apart from a
 # URL that ran and reported violations. pa11y-ci prints one structured summary
@@ -211,14 +270,22 @@ EOF
 # match nothing and silently disable the retry. Force plain output and strip any
 # stray escapes so summary-line detection is deterministic across colour envs.
 # Capture pa11y-ci's real exit via PIPESTATUS[0] (the pipe ends in sed|tee).
-run_audit() { NO_COLOR=1 pa11y-ci --config "$workdir/pa11y-ci.json" 2>&1 | sed $'s/\x1b\\[[0-9;]*m//g' | tee "$workdir/pa11y-out.txt"; return "${PIPESTATUS[0]}"; }
+run_audit() {
+  local status
+  commands_off
+  NO_COLOR=1 pa11y-ci --config "$workdir/pa11y-ci.json" 2>&1 | sed $'s/\x1b\\[[0-9;]*m//g' | tee "$workdir/pa11y-out.txt"
+  status="${PIPESTATUS[0]}"
+  commands_on
+  return "$status"
+}
 
 # A genuine WCAG violation is always a "> <url> - N errors" line; a transient
 # failure is a "> <url> - Failed to run" line. Anchor to the reporter's per-URL
 # summary shape (leading ">") so error-detail lines (which start with " • " or
 # whitespace, never ">") can't match even when the page HTML echoes these words.
+# A count of zero is a pass: pa11y-ci prints "> <url> - 0 errors" for a clean page.
 ran_errline='^[[:space:]]*>[[:space:]].*-[[:space:]]Failed to run[[:space:]]*$'
-viol_errline='^[[:space:]]*>[[:space:]].*-[[:space:]][0-9]+[[:space:]]error'
+viol_errline='^[[:space:]]*>[[:space:]].*-[[:space:]][1-9][0-9]*[[:space:]]error'
 
 set +e
 run_audit
@@ -228,11 +295,13 @@ rc=$?
 # if any "- N errors" line is present, we never retry, so a passing re-run can
 # never clear a real WCAG failure (which would be worse than the flake itself).
 # A persistent run error (both attempts fail) still falls through non-zero, so
-# enforce mode blocks.
+# enforce mode blocks. A page that is gone (404, 410) will be gone again: with no
+# other failure beside it, the whole list is not audited twice.
+gone_line='^ [^ ]+ Error: the page answered HTTP (404|410), so it was not audited$'
 if [ "$rc" -ne 0 ] \
-   && grep -qE "$ran_errline" "$workdir/pa11y-out.txt" \
+   && [ "$(grep -cE "$ran_errline" "$workdir/pa11y-out.txt")" -gt "$(grep -cE "$gone_line" "$workdir/pa11y-out.txt")" ] \
    && ! grep -qE "$viol_errline" "$workdir/pa11y-out.txt"; then
-  note "- ⚠️ transient run error only (no WCAG violations) — retrying once"
+  note "- ⚠️ run error only (no WCAG violations) — retrying once"
   run_audit
   rc=$?
 fi
@@ -243,12 +312,8 @@ fi
 # never a verdict: the page's main audit stands.
 behind_failed=0
 grade_behind_dialog() {
-  local here cfg
-  here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-  cfg="$workdir/behind-dialog.json"
-  ( umask 077
-    sed -e "s#\"runners\": \[[^]]*\]#\"runners\": [\"$here/behind-dialog-runner.cjs\"]#" "$workdir/pa11y-ci.json" > "$cfg" )
-  NO_COLOR=1 pa11y-ci --json --config "$cfg" > "$workdir/behind-dialog-out.json" 2>/dev/null
+  local unread
+  NO_COLOR=1 pa11y-ci --json --config "$workdir/behind-dialog.json" > "$workdir/behind-dialog-out.json" 2>/dev/null
   node - "$workdir/behind-dialog-out.json" > "$workdir/behind-dialog-notes.txt" <<'JS'
 const fs = require('fs');
 const clean = (s) => String(s).replace(/[\r\n`|<>]/g, ' ').slice(0, 200);
@@ -256,14 +321,19 @@ let report;
 try { report = JSON.parse(fs.readFileSync(process.argv[2], 'utf8')); } catch { console.log('unread'); process.exit(0); }
 const rows = [];
 let unrun = 0;
-for (const [url, issues] of Object.entries(report.results || {})) {
+const results = Object.entries(report.results || {});
+for (const [url, issues] of results) {
   for (const i of issues) {
     if (i && i.code) rows.push(`${clean(url)} — ${clean(i.code)}: ${clean(i.message)}`);
     else unrun++;
   }
 }
-if (unrun && !rows.length) console.log('unread');
-else rows.forEach((r) => console.log(`row ${r}`));
+if (unrun && unrun === results.length) console.log('unread');
+else {
+  rows.slice(0, 20).forEach((r) => console.log(`row ${r}`)); // a summary grows with max-urls
+  if (rows.length > 20) console.log(`row …and ${rows.length - 20} more`);
+  if (unrun) console.log(`skipped ${unrun}`);
+}
 JS
   if [ "$(sed -n 1p "$workdir/behind-dialog-notes.txt" 2>/dev/null)" = unread ] || [ ! -s "$workdir/behind-dialog-out.json" ]; then
     note "- ⚠️ the page-behind-a-dialog pass could not run; \`page-has-heading-one\` and \`landmark-one-main\` were graded in the main pass only, where an open dialog passes them unread"
@@ -276,6 +346,8 @@ JS
   else
     note "- ✅ \`page-has-heading-one\` and \`landmark-one-main\` also pass with any open dialog out of the way"
   fi
+  unread=$(sed -n 's/^skipped //p' "$workdir/behind-dialog-notes.txt")
+  if [ -n "$unread" ]; then note "  - $unread of $count URLs could not be read in this pass"; fi
 }
 if [ "$GRADE_BEHIND_DIALOG" != off ]; then grade_behind_dialog; fi
 
@@ -288,7 +360,7 @@ if [ "$GRADE_BEHIND_DIALOG" != off ]; then grade_behind_dialog; fi
 set -e
 
 behind_blocks=0
-if [ "$behind_failed" -eq 1 ] && [ "$GRADE_BEHIND_DIALOG" = block ] && [ "$FAIL_ON_VIOLATIONS" = "true" ]; then behind_blocks=1; fi
+if [ "$behind_failed" -eq 1 ] && [ "$GRADE_BEHIND_DIALOG" = block ] && enforcing; then behind_blocks=1; fi
 
 if [ "$rc" -eq 0 ]; then
   note "- ✅ no WCAG $STANDARD errors"
@@ -306,19 +378,47 @@ fi
 # the audited page's own HTML can never spoof its way into looking like one.)
 have_viol=0
 if grep -qE "$viol_errline" "$workdir/pa11y-out.txt" 2>/dev/null; then have_viol=1; fi
-have_runerr=0
-if grep -qE "$ran_errline" "$workdir/pa11y-out.txt" 2>/dev/null; then have_runerr=1; fi
+# What was not audited: "<failed> <answered an HTTP error>", then one row per URL, 20 at most (a
+# summary grows with max-urls). The status is http-status-runner.cjs's error text, read only for a
+# URL pa11y-ci itself reported as "Failed to run".
+awk '
+  /^[[:space:]]*>[[:space:]].*-[[:space:]]Failed to run[[:space:]]*$/ {
+    u = $0; sub(/^[[:space:]]*>[[:space:]]/, "", u); sub(/[[:space:]]-[[:space:]]Failed to run[[:space:]]*$/, "", u)
+    if (!(u in why)) { why[u] = "could not be loaded"; order[++n] = u }
+    next
+  }
+  /^Errors in .*:$/ { cur = substr($0, 11, length($0) - 11); next }
+  /^ [^ ]+ Error: the page answered HTTP [0-9][0-9][0-9], so it was not audited$/ && (cur in why) && why[cur] !~ /HTTP/ {
+    match($0, /HTTP [0-9]+/); why[cur] = "the page answered " substr($0, RSTART, RLENGTH); http++
+  }
+  END {
+    print n + 0, http + 0
+    for (i = 1; i <= n && i <= 20; i++) {
+      u = substr(order[i], 1, 300); gsub(/[`|<>]/, " ", u)
+      print "  - " why[order[i]] ", so it was not audited: `" u "`"
+    }
+    if (n > 20) print "  - …and " n - 20 " more (see log)"
+  }' "$workdir/pa11y-out.txt" > "$workdir/not-audited.txt"
+read -r failed http_failed < "$workdir/not-audited.txt"
+if [ "$failed" -gt 0 ]; then
+  note "- ⚠️ $failed of $count URLs were not audited:"
+  sed 1d "$workdir/not-audited.txt" | while IFS= read -r l; do note "$l"; done
+fi
 
 if [ "$have_viol" -eq 0 ]; then
-  if [ "$have_runerr" -eq 1 ]; then
-    crash "pa11y-ci could not load the target page(s) — every URL reported \`Failed to run\`, twice (site unreachable from the runner, or Chromium failed to start). No page was audited."
+  if [ "$failed" -gt 0 ]; then
+    reason=""
+    if [ "$failed" -gt "$http_failed" ]; then reason="$((failed - http_failed)) could not be loaded (site unreachable from the runner, or Chromium failed to start)"; fi
+    if [ "$http_failed" -gt 0 ]; then reason="${reason:+$reason, }$http_failed answered with an HTTP error"; fi
+    if [ "$failed" -lt "$count" ]; then rest="The rest reported no WCAG errors."; else rest="No page was audited."; fi
+    crash "$failed of $count URLs were not audited, after one retry: $reason. $rest"
   else
     crash "pa11y-ci exited $rc without reporting a per-URL result (missing binary, unwritable config, or a Chromium launch failure). No page was audited."
   fi
 fi
 
 # From here a real WCAG verdict exists.
-if [ "$FAIL_ON_VIOLATIONS" = "true" ]; then
+if enforcing; then
   note "- ❌ WCAG errors found (see log) — BLOCKING"
   finish 1
 fi

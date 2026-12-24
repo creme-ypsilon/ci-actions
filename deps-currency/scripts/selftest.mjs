@@ -96,6 +96,21 @@ const parsed = parseOsv(OSV_FIXTURE);
   check('parseOsv tolerates garbage input → []', parseOsv(null).length === 0 && parseOsv({}).length === 0 && parseOsv({ results: 'x' }).length === 0);
 }
 
+console.log('\n# a malicious-package advisory (MAL-…) is CRITICAL');
+{
+  // osv-scanner v2.4.0 writes max_severity "" for a group none of whose advisories carries a CVSS
+  // (internal/output/table.go MaxSeverity), and osv.dev's MAL- records carry none.
+  const group = (ids, max_severity = '') => parseOsv({ results: [{ source: { path: 'package-lock.json' }, packages: [{ package: { name: 'evil', version: '1.0.0', ecosystem: 'npm' }, groups: [{ ids, max_severity }] }] }] });
+  const mal = group(['MAL-2025-0001']);
+  check('MAL- alone, no CVSS → CRITICAL, so it stays under severity-floor: CRITICAL', mal[0].severity === SEV.CRITICAL && filterByFloor(mal, 'CRITICAL').length === 1, JSON.stringify(mal));
+  const fifth = group(['GHSA-1', 'GHSA-2', 'GHSA-3', 'GHSA-4', 'MAL-2025-0002'], '5.0')[0];
+  check('MAL- fifth in the group, a MODERATE CVSS beside it → CRITICAL, and the row names the MAL- id',
+    fifth.severity === SEV.CRITICAL && fifth.abandoned === true && fifth.ids.length === 4 && fifth.ids.includes('MAL-2025-0002'), JSON.stringify(fifth));
+  const plain = group(['GHSA-1', 'GHSA-2', 'GHSA-3', 'GHSA-4', 'GHSA-5'])[0];
+  check('no MAL-, no CVSS → HIGH with the first four ids, as before', plain.severity === SEV.HIGH && plain.ids.join() === 'GHSA-1,GHSA-2,GHSA-3,GHSA-4' && plain.abandoned === false, JSON.stringify(plain));
+  check('MAL- inside another id is not one', group(['GHSA-MAL-1'])[0].severity === SEV.HIGH);
+}
+
 console.log('\n# severity-floor filtering');
 {
   const hi = filterByFloor(parsed, 'HIGH');
@@ -260,6 +275,31 @@ jobs:
   check('first-party owner (string form) excludes own-org action', !sOn.some((u) => u.uses.includes('mvalasis/ci-actions')));
   check('first-party owner still flags the genuine third-party (oven-sh)', sOn.length === 1 && sOn[0].uses === 'oven-sh/setup-bun@v2', JSON.stringify(sOn));
   check('owner match is case-insensitive', scanUnpinnedActions([{ path: 'x.yml', text: 'uses: MVALASIS/ci-actions@v1\nsecrets.X' }], 'mvalasis').length === 0);
+}
+
+console.log('\n# every way a workflow consumes a secret (unpinned-action scan)');
+{
+  const rows = (text) => scanUnpinnedActions([{ path: 'x.yml', text }]).length;
+  const step = (value) => `jobs:\n  a:\n    steps:\n      - uses: some-org/tool@v1\n        with:\n          t: ${value}\n`;
+  const call = (secrets) => `jobs:\n  a:\n    uses: some-org/flows/.github/workflows/deploy.yml@main\n${secrets}\n`;
+  for (const [label, text] of [
+    ['secrets: inherit', call('    secrets: inherit')],
+    ['secrets: "inherit", with a trailing comment', call('    secrets: "inherit"   # all of them')],
+    ['toJSON(secrets)', step('${{ toJSON(secrets) }}')],
+    ["secrets['NAME']", step("${{ secrets['DEPLOY_KEY'] }}")],
+    ['secrets[format(…)] in a quoted scalar', step(`"\${{ secrets[format('{0}_KEY', matrix.env)] }}"`)],
+    ['an expression over several lines', step('>-\n            ${{\n              toJson( secrets )\n            }}')],
+    ['secrets.NAME, as before', step('${{ secrets.DEPLOY_KEY }}')],
+  ]) check(`${label} → flagged`, rows(text) === 1, `${rows(text)} rows`);
+  for (const [label, text] of [
+    ['`# secrets: inherit`, commented out', call('    # secrets: inherit')],
+    ["a commented-out ${{ secrets['X'] }}", step("x\n          # u: ${{ secrets['X'] }}")],
+    ['a trailing comment naming toJSON(secrets)', step('x   # not ${{ toJSON(secrets) }}')],
+    ['prose', `name: no secrets here, we never use secrets: inherit or toJSON(secrets)\n${step('x')}`],
+    ['the word in a string literal', step("${{ contains(github.ref, 'secrets') }}")],
+    ['an input called secrets', step('${{ inputs.secrets }}')],
+    ['a workflow_call secrets: declaration', `on:\n  workflow_call:\n    secrets:\n      TOKEN:\n        required: false\n${step('x')}`],
+  ]) check(`${label} → not flagged`, rows(text) === 0, `${rows(text)} rows`);
 }
 
 console.log('\n# first-party owner SET — the 2026-08 caller/action ownership split');
@@ -1061,6 +1101,129 @@ exit 0
         && !sunkEnforcing.stdout.includes('crashed') && sunkEnforcing.summary === '', why(sunkEnforcing));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+console.log('\n# scan.mjs end to end — which workflows, which ecosystems, whose token, which issue');
+{
+  // A bare workspace per case. Both stubs record the GH_TOKEN they were handed; gh honours --limit as gh
+  // does (30 unless asked), answers `issue list` from GH_LIST and logs `<verb> <number>`.
+  const cases = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'deps-currency-cases-')));
+  try {
+    const put = (rel, text, mode) => { const f = path.join(cases, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text, { mode }); return f; };
+    const osvBin = put('bin/osv', '#!/bin/sh\necho "osv ${GH_TOKEN-unset}${GITHUB_TOKEN-} ${KEEP_ME-unset}" >> "$ENV_LOG"\n[ "$1" = --version ] && exit 0\ncat "$OSV_REPORT"\ngrep -q ids "$OSV_REPORT" && exit 1\nexit 0\n', 0o755);
+    const ghBin = put('bin/gh', `#!${process.execPath}
+const fs = require('node:fs');
+const a = process.argv.slice(2);
+if (a[0] === '--version') process.exit(0);
+fs.appendFileSync(process.env.ENV_LOG, \`gh \${process.env.GH_TOKEN || 'unset'}\\n\`);
+fs.appendFileSync(process.env.GH_CALLS, \`\${a[1]}\${/^\\d+$/.test(a[2]) ? ' ' + a[2] : ''}\\n\`);
+const limit = a.includes('--limit') ? Number(a[a.indexOf('--limit') + 1]) : 30;
+if (a[1] === 'list') console.log(JSON.stringify(JSON.parse(process.env.GH_LIST).slice(0, limit)));
+if (a[1] === 'comment') fs.appendFileSync(process.env.GH_CALLS + '.bodies', a[a.indexOf('--body') + 1] + '\\n');
+`, 0o755);
+    const TITLE = 'deps-currency: dependency advisories';
+    const adv = (ecosystem, name, max_severity) => ({ package: { name, version: '1.0.0', ecosystem }, groups: [{ ids: [`GHSA-${name}`], max_severity }] });
+    let n = 0;
+    // One run over a fresh workspace holding `files`; `found` is what osv-scanner reports.
+    const sweep = ({ files = {}, found = [], issues = [], prepare, ...extra } = {}) => {
+      const id = `ws${n++}`;
+      const ws = path.join(cases, id);
+      put(`${id}/package-lock.json`, '{}\n');
+      for (const [rel, text] of Object.entries(files)) put(`${id}/${rel}`, text);
+      if (prepare) prepare(ws);
+      const report = put(`${id}.json`, JSON.stringify({ results: found.length ? [{ source: { path: path.join(ws, 'package-lock.json') }, packages: found }] : [] }));
+      const log = (name) => path.join(cases, `${id}.${name}`);
+      const read = (name) => (fs.existsSync(log(name)) ? fs.readFileSync(log(name), 'utf8').trim() : '');
+      const r = spawnSync(process.execPath, [path.join(HERE, 'scan.mjs')], { encoding: 'utf8', timeout: 60000, cwd: cases, env: {
+        PATH: process.env.PATH, HOME: cases, TMPDIR: cases, GITHUB_WORKSPACE: ws, WORKING_DIRECTORY: ws, OSV_BIN: osvBin, GH_BIN: ghBin,
+        OSV_REPORT: report, ENV_LOG: log('env'), GH_CALLS: log('calls'), GH_LIST: JSON.stringify(issues), GITHUB_REPOSITORY: 'acme/site', ...extra,
+        ...(extra.IN ? { WORKING_DIRECTORY: path.join(ws, extra.IN) } : {}),
+      } });
+      return { status: r.status, out: r.stdout || '', err: r.stderr || '', calls: read('calls').split('\n').join(','), bodies: read('calls.bodies'), env: read('env').split('\n') };
+    };
+    const why = (r) => `exit ${r.status} gh=${r.calls} ${JSON.stringify(r.out.slice(-700))} ${r.err.slice(0, 200)}`;
+    const OPEN = [{ number: 7, title: TITLE }];
+    const INHERIT = 'jobs:\n  a:\n    uses: some-org/flows/.github/workflows/deploy.yml@main\n    secrets: inherit\n';
+    const UNPINNED = 'jobs:\n  a:\n    steps:\n      - uses: some-org/tool@v1\n        env: { T: "${{ secrets.X }}" }\n';
+
+    const inherit = sweep({ files: { '.github/workflows/deploy.yml': INHERIT }, issues: OPEN });
+    check('a mutable reusable workflow with secrets: inherit is a row, and #7 stays open',
+      inherit.out.includes('`.github/workflows/deploy.yml:3`') && inherit.calls === 'list,comment 7', why(inherit));
+
+    // GitHub runs only the workflows at the repository root, whatever working-directory is.
+    const sub = sweep({ files: { '.github/workflows/deploy.yml': UNPINNED, 'apps/web/package-lock.json': '{}\n' }, IN: 'apps/web', issues: OPEN });
+    check('working-directory: apps/web → the root workflows are scanned, named from the root, and #7 stays open',
+      sub.out.includes('`.github/workflows/deploy.yml:4`') && sub.calls === 'list,comment 7', why(sub));
+    const nested = sweep({ files: { '.github/workflows/ok.yml': 'jobs: {}\n', 'apps/web/.github/workflows/never-runs.yml': UNPINNED }, IN: 'apps/web' });
+    check('…a workflow below the root, which GitHub never runs, is no row', !nested.out.includes('never-runs.yml') && nested.status === 0, why(nested));
+    const checkout = sweep({ files: { 'site/.github/workflows/deploy.yml': UNPINNED }, IN: 'site', issues: OPEN });
+    check("a checkout with `path: site`: the workspace root has no workflows, so the working directory's are read, as before",
+      checkout.out.includes('`site/.github/workflows/deploy.yml:4`') && checkout.calls === 'list,comment 7', why(checkout));
+
+    const MIXED = [adv('npm', 'left-pad', '9.8'), adv('Packagist:https://packages.example.org', 'acme/lib', '7.5'), adv('PyPI', 'flask', '3.0')];
+    const only = (ecosystems, found = MIXED) => sweep({ found, FAIL_ON_VULN: 'true', ECOSYSTEMS: ecosystems, issues: OPEN });
+    const composer = only('composer', MIXED.slice(0, 1));
+    check('ecosystems: composer → an npm advisory does not block, and #7 closes',
+      composer.status === 0 && composer.out.includes('\nPASS — ') && composer.calls === 'list,comment 7,close 7', why(composer));
+    check('…and the report says how many it left out',
+      composer.out.includes('\n- left out: **1** advisory(ies) of other ecosystems, 1 at/above floor — `ecosystems: composer`\n'), why(composer));
+    const mixed = only('composer');
+    check("ecosystems: composer → Packagist's counts (a suffixed name too) and blocks, the other two left out",
+      mixed.status === 1 && mixed.out.includes('| acme/lib |') && !mixed.out.includes('| left-pad |') && mixed.out.includes('left out: **2** advisory(ies)'), why(mixed));
+    const npm = only('npm');
+    check('ecosystems: npm → restricted to npm', npm.status === 1 && npm.out.includes('| left-pad |') && !npm.out.includes('| acme/lib |'), why(npm));
+    const osvName = only('Packagist');
+    check("ecosystems: Packagist, osv's own name for composer, is composer", osvName.status === 1 && osvName.out.includes('| acme/lib |') && !osvName.out.includes('| left-pad |') && !osvName.out.includes('unknown ecosystem'), why(osvName));
+    // A typo must not leave out the advisories it meant, nor close their issue as clean.
+    const typo = only('npm compsoer', MIXED.slice(1, 2));
+    check('ecosystems: "npm compsoer" → the Packagist advisory still blocks, #7 stays open, and the name is named',
+      typo.status === 1 && typo.out.includes('| acme/lib |') && typo.calls === 'list,comment 7' && typo.out.includes("unknown ecosystem 'compsoer', known: npm, composer"), why(typo));
+    for (const spec of ['auto', 'cobol', 'npm cobol']) {
+      const all = only(spec);
+      check(`ecosystems: ${spec} → nothing left out, no such line`, all.out.includes('| left-pad |') && all.out.includes('| acme/lib |') && !all.out.includes('left out'), why(all));
+    }
+    const nameless = only('composer', [adv('', 'mystery', '9.9')]);
+    check('an advisory with no ecosystem counts whatever ecosystems says', nameless.status === 1 && !nameless.out.includes('left out'), why(nameless));
+
+    const loud = sweep({ found: MIXED, FAIL_ON_VULN: 'True', MANAGE_ISSUE: 'False', issues: OPEN });
+    check('fail-on-vuln: True blocks, manage-issue: False leaves the issues alone', loud.status === 1 && loud.calls === '', why(loud));
+    const unclear = sweep({ found: MIXED, FAIL_ON_VULN: 'yes', MANAGE_ISSUE: 'nope', issues: OPEN });
+    check('a value that is neither true nor false takes the default and is named', unclear.status === 0 && unclear.calls === 'list,comment 7'
+      && unclear.out.includes("input fail-on-vuln is 'yes', neither true nor false — using false") && unclear.out.includes("input manage-issue is 'nope', neither true nor false — using true"), why(unclear));
+
+    const token = sweep({ GH_TOKEN: 'stub-value', GITHUB_TOKEN: 'job-value', KEEP_ME: 'kept', issues: OPEN });
+    check('GH_TOKEN reaches every gh call and never osv-scanner, which keeps the rest of the environment',
+      token.env.filter((l) => l.startsWith('osv ')).length === 2 && token.env.every((l) => l === (l.startsWith('osv ') ? 'osv unset kept' : 'gh stub-value')) && token.env.length === 5, JSON.stringify(token.env));
+
+    // The issue lookup: a search that is tokenised, case-insensitive and 30 results long by default.
+    const near = Array.from({ length: 30 }, (_, i) => ({ number: 100 + i, title: `Dependency advisories: deps-currency ${i}` }));
+    const deep = sweep({ found: MIXED, issues: [...near, ...OPEN] });
+    check('30 near-matches ahead of the tracking issue → it is still found: #7 updated, no duplicate opened', deep.calls === 'list,comment 7', why(deep));
+    const padded = sweep({ found: MIXED, issues: OPEN, ISSUE_TITLE: `${TITLE}\n` });
+    check('an issue-title with a trailing newline (a YAML block scalar; GitHub trims titles) → #7 found, no duplicate', padded.calls === 'list,comment 7', why(padded));
+    const several = sweep({ issues: [{ number: 9, title: TITLE }, { number: 8, title: TITLE.toUpperCase() }, ...OPEN] });
+    check('two open tracking issues, a clean sweep → both close, and the one with another title is left alone',
+      several.calls === 'list,comment 9,close 9,comment 7,close 7' && several.out.includes('- closed tracking issue #9 — the sweep is clean\n- closed tracking issue #7 — the sweep is clean\n'), why(several));
+
+    // Workflow files that are there and cannot be read: 0 rows is then no evidence of a clean repo.
+    const HELD = 'tracking issue #7 left open, with a comment — the workflow files could not be read, so this sweep has no verdict';
+    const unlisted = (extra) => sweep({ files: { '.github/workflows': 'not a directory\n' }, issues: OPEN, FAIL_ON_VULN: 'true', ...extra });
+    const blind = unlisted();
+    check('.github/workflows cannot be listed, nothing else found → #7 held, not closed; a WARN-only leg, so exit 0',
+      blind.status === 0 && blind.calls === 'list,comment 7' && blind.out.includes(`\n- ${HELD}\n`) && !blind.bodies.includes('Resolved'), why(blind));
+    check('…the scanner notes and the count line say so', /\n- could not read \.github\/workflows: ENOTDIR/.test(blind.out) && blind.out.includes('unpinned-action advisories: 0 (incomplete — workflow files could not be read)**'), why(blind));
+    check('…the comment names the reason', /^No verdict as of \d{4}-\d{2}-\d{2}: the workflow files could not be read — .*ENOTDIR/.test(blind.bodies), blind.bodies);
+    const dirty = unlisted({ found: MIXED, FAIL_ON_VULN: 'false' });
+    check('…an advisory found all the same → #7 updated as usual', dirty.calls === 'list,comment 7' && dirty.out.includes('- updated tracking issue #7'), why(dirty));
+    if (process.getuid && process.getuid() !== 0) {
+      const locked = sweep({ files: { '.github/workflows/a.yml': UNPINNED }, issues: OPEN, prepare: (ws) => fs.chmodSync(path.join(ws, '.github/workflows/a.yml'), 0) });
+      check('one workflow file unreadable → #7 held, the file named', locked.calls === 'list,comment 7' && locked.out.includes(`\n- ${HELD}\n`) && /could not read \.github\/workflows\/a\.yml: EACCES/.test(locked.out), why(locked));
+    }
+    const none = sweep({ issues: OPEN });
+    check('no .github/workflows at all → nothing to scan: a clean sweep closes #7, as before', none.calls === 'list,comment 7,close 7' && !none.out.includes('could not read'), why(none));
+  } finally {
+    fs.rmSync(cases, { recursive: true, force: true });
   }
 }
 

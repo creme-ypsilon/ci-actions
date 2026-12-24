@@ -8,7 +8,7 @@
 // SEVERITY MODEL — osv-scanner v2 emits results[].packages[].groups[] each with a computed
 // numeric `max_severity` (CVSS, e.g. "9.2"). We bucket that score into CRITICAL/HIGH/MODERATE/LOW
 // and filter against a caller-set severity FLOOR. No CVSS → conservative HIGH (never silently
-// dropped). The action is report-mode-first: a finding never blocks unless fail-on-vuln=true AND
+// dropped); a malicious-package advisory (MAL-…) → CRITICAL. The action is report-mode-first: a finding never blocks unless fail-on-vuln=true AND
 // the finding is at/above the floor.
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 
@@ -54,12 +54,17 @@ export function parseOsv(json) {
       const ecosystem = p.ecosystem || '';
       for (const g of asArray(pkg && pkg.groups)) {
         const score = parseFloat(g && g.max_severity) || 0;
-        const ids = asArray(g && g.ids).slice(0, 4).map(String);
+        // osv.dev's malicious-package records (MAL-…) carry no CVSS, and osv-scanner then writes
+        // max_severity "": judged on the group's full id list, and one is always among the ids shown.
+        const all = asArray(g && g.ids).map(String);
+        const mal = all.find((id) => /^MAL-/i.test(id));
+        const ids = all.slice(0, 4);
+        if (mal && !ids.includes(mal)) ids[3] = mal;
         out.push({
           ecosystem, source, name, version,
           ids: ids.length ? ids : ['(unidentified)'],
           score,
-          severity: bucketFor(score),
+          severity: mal ? SEV.CRITICAL : bucketFor(score),
           // osv-scanner surfaces unmaintained/malicious advisories too; flag if any alias is a
           // GHSA "MAL"/"unmaintained" marker (best-effort — purely additive context in the report).
           abandoned: ids.some((id) => /^MAL-|UNMAINTAINED/i.test(id)),
@@ -155,6 +160,28 @@ export function osvOutcome(r, { lockfiles = [], root = '' } = {}) {
   return { looked: true, results };
 }
 
+// A true/false input in any case. Any other value takes the default and is named in `notes`: `False`
+// read as true opened issues for a caller who had turned them off, and `True` read as false blocked nothing.
+export function readFlag(name, raw, fallback, notes) {
+  const v = String(raw ?? '').trim().toLowerCase();
+  if (v === 'true' || v === 'false') return v === 'true';
+  if (v) notes.push(`input ${name} is '${safe(raw, 40)}', neither true nor false — using ${fallback}`);
+  return fallback;
+}
+
+// osv-scanner audits the whole tree whatever `ecosystems` says, so an explicit list is applied to its
+// findings: { kept, leftOut }. `auto`, or a list with a name it does not know, keeps them all: a typo
+// (`npm compsoer`) must not leave out the advisories it meant, nor close their issue as clean. So does a
+// finding with no ecosystem. osv's names are npm and Packagist, either one with a `:<registry>`.
+const OSV_ECOSYSTEM = new Map([['npm', 'npm'], ['composer', 'packagist'], ['packagist', 'packagist']]);
+export function restrictToEcosystems(findings, spec = 'auto') {
+  const asked = String(spec).toLowerCase().split(/[\s,]+/).filter(Boolean);
+  const want = new Set(asked.map((e) => OSV_ECOSYSTEM.get(e)));
+  if (!want.size || want.has(undefined)) return { kept: findings, leftOut: [] };
+  const counts = (f) => !f.ecosystem || want.has(f.ecosystem.split(':')[0].toLowerCase());
+  return { kept: findings.filter(counts), leftOut: findings.filter((f) => !counts(f)) };
+}
+
 // Apply the severity floor → the set of findings that "count" (drive the issue + the optional
 // block). Sorted most-severe first, then by package name for a stable report.
 export function filterByFloor(findings, floor) {
@@ -177,7 +204,7 @@ export function filterByFloor(findings, floor) {
 //     policy; flagging them on every caller is pure noise),
 //   - only when the ref is NOT a full 40-char hex SHA,
 //   - AND only when a secret is referenced anywhere in the same workflow file
-//     (`secrets.*` or `${{ secrets… }}`) — the consuming-secrets qualifier.
+//     (`secrets.*`, `secrets: inherit` or any `${{ secrets… }}`) — the consuming-secrets qualifier.
 // Conservative-by-design: file-level secret co-presence (not step-level dataflow),
 // so it can over-report within a file but never crosses files. WARN-only signal.
 //
@@ -229,6 +256,28 @@ export function resolveFirstPartyOwners({ callerRepo = '', actionRepo = '', extr
   return [...normalizeOwners([ownerOf(callerRepo), ownerOf(actionRepo), extraOwners])];
 }
 
+// `# …` to the end of the line, outside quotes. A quote opens only where a word does not continue, so
+// the apostrophe in `don't` opens none.
+const withoutComments = (text) => text.split(/\r?\n/).map((line) => {
+  let quote = '';
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (quote) { if (c === quote) quote = ''; } else if ((c === "'" || c === '"') && !/\w/.test(line[i - 1] || '')) quote = c;
+    else if (c === '#' && !/\S/.test(line[i - 1] || '')) return line.slice(0, i);
+  }
+  return line;
+}).join('\n');
+
+// Does a workflow consume a secret? `secrets.NAME` anywhere, a comment included (an over-report the
+// tracking issues already reflect); a reusable workflow's `secrets: inherit`; and the secrets context
+// used any other way in a `${{ }}`: secrets['NAME'], toJSON(secrets). Not a string holding the word.
+function consumesSecret(text) {
+  if (/\bsecrets\.[A-Za-z_][A-Za-z0-9_]*/.test(text)) return true;
+  const code = withoutComments(text);
+  if (/^\s*secrets:\s*(['"]?)inherit\1\s*$/m.test(code)) return true;
+  return [...code.matchAll(/\$\{\{([\s\S]*?)\}\}/g)].some(([, expr]) => /(?<![\w.-])secrets(?![\w-])/i.test(expr.replace(/'[^']*'/g, "''")));
+}
+
 export function scanUnpinnedActions(workflowFiles, firstPartyOwners = '') {
   const owners = normalizeOwners(firstPartyOwners);
   const out = [];
@@ -236,8 +285,7 @@ export function scanUnpinnedActions(workflowFiles, firstPartyOwners = '') {
     const path = (wf && wf.path) || '';
     const text = (wf && wf.text) || '';
     if (!text) continue;
-    const consumesSecret = /\bsecrets\.[A-Za-z_][A-Za-z0-9_]*/.test(text);
-    if (!consumesSecret) continue; // only workflows that touch a secret are in scope
+    if (!consumesSecret(text)) continue; // only workflows that touch a secret are in scope
     const lines = text.split(/\r?\n/);
     for (let i = 0; i < lines.length; i++) {
       const m = lines[i].match(/^\s*(?:-\s*)?uses:\s*['"]?([^'"#\s]+)['"]?/);
@@ -266,11 +314,14 @@ export function scanUnpinnedActions(workflowFiles, firstPartyOwners = '') {
 // A sweep in which osv-scanner could not look (`looked: false`) is neither: the decision is 'hold',
 // and the issue is neither opened nor closed (linkcheck's exit-2 rule, v1.12.0). A run that audited
 // nothing is not evidence that the tree is clean, and until v1.19.2 it closed the issue as resolved.
-export function issueDecision(floorFindings, unpinned = [], { looked = true } = {}) {
+// Workflow files that could not be read hold it too, but only a sweep that found nothing: 0 unpinned
+// actions is then no evidence, while an advisory that was found is one.
+export function issueDecision(floorFindings, unpinned = [], { looked = true, workflowsRead = true } = {}) {
   const vulnCount = floorFindings.length;
   const unpinnedCount = unpinned.length;
   if (looked === false) return { action: 'hold', clean: false, looked: false, vulnCount, unpinnedCount };
   const clean = vulnCount === 0 && unpinnedCount === 0;
+  if (clean && !workflowsRead) return { action: 'hold', clean: false, looked: true, vulnCount, unpinnedCount };
   return { action: clean ? 'close' : 'open', clean, looked: true, vulnCount, unpinnedCount };
 }
 
@@ -319,6 +370,7 @@ export function renderReport(floorFindings, unpinned, meta = {}) {
   const blind = meta.looked === false;
   if (blind) p('- advisories in tree: **unknown** — osv-scanner could not look');
   else if (Number.isFinite(meta.totalFindings)) p(`- advisories in tree: **${meta.totalFindings}** total · **${floorFindings.length}** at/above floor`);
+  if (meta.leftOut) p(`- left out: **${meta.leftOut.total}** advisory(ies) of other ecosystems, ${meta.leftOut.atFloor} at/above floor — \`ecosystems: ${safe(meta.leftOut.spec, 60)}\``);
   p('');
 
   if (floorFindings.length === 0) {

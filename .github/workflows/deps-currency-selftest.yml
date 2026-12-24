@@ -12,6 +12,8 @@ on:
     branches: [main]
     # deps-currency installs osv-scanner through security-baseline's installer and pin.
     paths: ['deps-currency/**', '.github/workflows/deps-currency-selftest.yml', 'security-baseline/tool-pins.txt', 'security-baseline/scripts/install-pinned.sh']
+  pull_request:
+    paths: ['deps-currency/**', '.github/workflows/deps-currency-selftest.yml', 'security-baseline/tool-pins.txt', 'security-baseline/scripts/install-pinned.sh']
   workflow_dispatch: {}
 
 permissions:

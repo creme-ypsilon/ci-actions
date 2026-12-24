@@ -1,0 +1,33 @@
+# All six: domutils 3.2.2, under pa11y-ci > cheerio, fixed only in 4.1.0, which drops the isTag that css-select 5
+# calls, so every cheerio query throws. pa11y-ci queries only under --sitemap, which audit.sh never passes.
+# Drop them once cheerio's own range reaches domutils 4.1.0 (README §Notes, "Advisories, weekly").
+
+[[IgnoredVulns]]
+id = "GHSA-42h4-gpjh-8xhf"
+ignoreUntil = 2027-03-20T00:00:00Z
+reason = "domutils 3.2.2, removeSubsets() CPU use: reached only through pa11y-ci --sitemap, which audit.sh never passes; cheerio 1.2.0 does not work with the fixed 4.1.0"
+
+[[IgnoredVulns]]
+id = "GHSA-5pwf-qwq7-cwxj"
+ignoreUntil = 2027-03-20T00:00:00Z
+reason = "domutils 3.2.2, findOne() stack overflow: reached only through pa11y-ci --sitemap, which audit.sh never passes; cheerio 1.2.0 does not work with the fixed 4.1.0"
+
+[[IgnoredVulns]]
+id = "GHSA-67qx-9g9r-35qr"
+ignoreUntil = 2027-03-20T00:00:00Z
+reason = "domutils 3.2.2, getFeed() multiplied media: reached only through pa11y-ci --sitemap, which audit.sh never passes; cheerio 1.2.0 does not work with the fixed 4.1.0"
+
+[[IgnoredVulns]]
+id = "GHSA-f3vc-4w2g-4762"
+ignoreUntil = 2027-03-20T00:00:00Z
+reason = "domutils 3.2.2, text extraction stack overflow: reached only through pa11y-ci --sitemap, which audit.sh never passes; cheerio 1.2.0 does not work with the fixed 4.1.0"
+
+[[IgnoredVulns]]
+id = "GHSA-pvqx-4ghw-x6gp"
+ignoreUntil = 2027-03-20T00:00:00Z
+reason = "domutils 3.2.2, node position comparison CPU use: reached only through pa11y-ci --sitemap, which audit.sh never passes; cheerio 1.2.0 does not work with the fixed 4.1.0"
+
+[[IgnoredVulns]]
+id = "GHSA-qx47-vpjg-465w"
+ignoreUntil = 2027-03-20T00:00:00Z
+reason = "domutils 3.2.2, find() CPU use: reached only through pa11y-ci --sitemap, which audit.sh never passes; cheerio 1.2.0 does not work with the fixed 4.1.0"

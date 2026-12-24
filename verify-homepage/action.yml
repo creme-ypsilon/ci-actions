@@ -19,19 +19,19 @@ inputs:
     description: 'Space/newline-separated live URLs to verify (production at cutover, never a preview host).'
     required: true
   nav-file:
-    description: 'Path (relative to the caller checkout) to the nav-inventory + landmarks file. Empty/missing = nav check skipped AND landmarks fall back to header/main/footer (render still runs). Its `landmarks` apply regardless of `checks`.'
+    description: 'Path (relative to the caller checkout) to the nav-inventory + landmarks file. Empty/missing = nav check skipped AND landmarks fall back to header/main/footer (render still runs). A file that holds landmarks alone skips it too. One that does not parse, or has items and no nav_selector, FAILS the nav check. Its `landmarks` apply regardless of `checks`.'
     required: false
     default: 'scripts/verify-nav.json'
   viewports:
-    description: 'Comma-separated viewport matrix as [name:]WxH. Widths ≤600 emulate mobile (touch + meta-viewport).'
+    description: 'Comma-separated viewport matrix as [name:]W or [name:]WxH; an entry that is neither is a config error and fails the run. Widths ≤600 emulate mobile (touch + meta-viewport).'
     required: false
     default: 'desktop:1920x1080,laptop:1440x900,iphone:393x852,android:384x854'
   checks:
-    description: 'Comma list of: render (overflow/overlap/collapse), nav (inventory), affordance (opt-in: checkbox/radio labelled + label-in-name + label click toggles + computed cursor:pointer on clickable controls; judged by fail-on-affordance, not fail-on-structure), focus (opt-in: Tab-walk — skip link visible when focused, focused element not wholly covered, a focus indicator on every stop; fail-on-focus), forms (opt-in: visible label, autocomplete on identity fields, 16px inputs on phones, a required cue; fail-on-forms), target (opt-in: WCAG 2.5.8 target size via axe-core wcag22aa; fail-on-target), motion (opt-in: reduced-motion honoured + layout shift within cls-budget, in its own browser contexts; fail-on-motion), consent (opt-in: first-visit consent banner has a reject on the first layer, not smaller than accept, no pre-ticked optional box; fail-on-consent). Every opt-in family is judged by its OWN fail-on-<check>, never by fail-on-structure. `links` was retired in v1.15.0 and fails the step: the T1 link crawl is each repo''s own scripts/verify-homepage-t1.sh.'
+    description: 'Comma list, in any case; a name that is not listed here is a config error and fails the run (unless fail-on-structure is false). One or more of: render (overflow/overlap/collapse), nav (inventory), affordance (opt-in: checkbox/radio labelled + label-in-name + label click toggles + computed cursor:pointer on clickable controls; judged by fail-on-affordance, not fail-on-structure), focus (opt-in: Tab-walk — skip link visible when focused, focused element not wholly covered, a focus indicator on every stop; fail-on-focus), forms (opt-in: visible label, autocomplete on identity fields, 16px inputs on phones, a required cue; fail-on-forms), target (opt-in: WCAG 2.5.8 target size via axe-core wcag22aa; fail-on-target), motion (opt-in: reduced-motion honoured + layout shift within cls-budget, in its own browser contexts; fail-on-motion), consent (opt-in: first-visit consent banner has a reject on the first layer, not smaller than accept, no pre-ticked optional box; fail-on-consent). Every opt-in family is judged by its OWN fail-on-<check>, never by fail-on-structure. `links` was retired in v1.15.0 and fails the step: the T1 link crawl is each repo''s own scripts/verify-homepage-t1.sh.'
     required: false
     default: 'render,nav'
   fail-on-structure:
-    description: 'true = BLOCK on any render/nav failure; false = report-only (WARN).'
+    description: 'true = BLOCK on any render/nav failure, a page that did not load (an HTTP status of 400 or more included) and a config error in any input; false = report-only (WARN). Every fail-on-* takes true/false in any case; any other value is reported and read as the default (true here, false for the others).'
     required: false
     default: 'true'
   fail-on-affordance:
@@ -71,31 +71,44 @@ inputs:
     required: false
     default: ''
   max-urls:
-    description: 'Cap the number of URLs rendered (the browser matrix is the costly part).'
+    description: 'Cap the number of URLs rendered (the browser matrix is the costly part): the first ones listed, and the report says how many were left out.'
     required: false
     default: '12'
   verify-token:
-    description: 'Optional WAF/CF-bypass token, sent as X-Verify-Source ONLY to the target host + its www/apex variants (Cloudflare-tunnel / WAF-fronted origins).'
+    description: 'Optional WAF/CF-bypass token, sent as X-Verify-Source ONLY to the target hosts + their www/apex variants (Cloudflare-tunnel / WAF-fronted origins). Judged at every redirect hop, so a redirect off-host never carries it, and never sent over http: unless the URL you gave for that host is http:.'
     required: false
     default: ''
   wait-ms:
-    description: 'Settle time (ms) after load+networkidle before measuring, for responsive JS / late layout.'
+    description: 'Settle time (ms) after load+networkidle before measuring, for responsive JS / late layout. 0 = no wait; not a number = the default, and the run says so (the same for the two tolerances and cls-budget).'
     required: false
     default: '1200'
   overflow-tolerance:
-    description: 'Horizontal-overflow slack in px (scrollWidth − clientWidth) before failing.'
+    description: 'Horizontal-overflow slack in px (scrollWidth − clientWidth) before failing. 0 = none.'
     required: false
     default: '2'
   overlap-tolerance:
-    description: 'Landmark-overlap slack in px (both axes) before failing.'
+    description: 'Landmark-overlap slack in px (both axes) before failing. 0 = none.'
     required: false
     default: '4'
 
 runs:
   using: composite
   steps:
+    # RETIRED in v1.15.0 (2026-09-25). No caller ever enabled `links`, and its
+    # script was a v1-lineage copy of the per-repo verify-homepage-t1.sh that
+    # fell three versions behind — serial, one exit code, and the ARGUMENT as its
+    # same-origin filter, the bug the per-repo v2.2 fixes. A caller that still
+    # asks for it fails here, before the browser install, instead of silently getting no crawl.
+    - name: Link crawl (T1) — retired
+      if: ${{ contains(inputs.checks, 'links') }}
+      shell: bash
+      run: |
+        echo "::error title=verify-homepage::checks: links was retired in ci-actions v1.15.0. Run the repo's own scripts/verify-homepage-t1.sh for the T1 link crawl, and drop 'links' from checks."
+        exit 1
+
+    # No `if:` on the steps below: every valid `checks` value needs the browser, and a value that names no
+    # check must reach render-check.mjs, which fails on it; skipping both steps left the job green.
     - name: Install Playwright + Chromium
-      if: ${{ contains(inputs.checks, 'render') || contains(inputs.checks, 'nav') || contains(inputs.checks, 'affordance') || contains(inputs.checks, 'focus') || contains(inputs.checks, 'forms') || contains(inputs.checks, 'target') || contains(inputs.checks, 'motion') || contains(inputs.checks, 'consent') }}
       shell: bash
       working-directory: ${{ github.action_path }}
       # playwright and axe-core (the `target` check; the version a11y-audit's pa11y already runs) are the
@@ -108,7 +121,6 @@ runs:
         npx playwright install --with-deps chromium
 
     - name: Structure + cross-viewport render (+ nav inventory, + affordance, + focus/forms/target/motion/consent)
-      if: ${{ contains(inputs.checks, 'render') || contains(inputs.checks, 'nav') || contains(inputs.checks, 'affordance') || contains(inputs.checks, 'focus') || contains(inputs.checks, 'forms') || contains(inputs.checks, 'target') || contains(inputs.checks, 'motion') || contains(inputs.checks, 'consent') }}
       shell: bash
       working-directory: ${{ github.action_path }}
       env:
@@ -132,15 +144,3 @@ runs:
         OVERFLOW_TOL: ${{ inputs.overflow-tolerance }}
         OVERLAP_TOL: ${{ inputs.overlap-tolerance }}
       run: node scripts/render-check.mjs
-
-    # RETIRED in v1.15.0 (2026-09-25). No caller ever enabled `links`, and its
-    # script was a v1-lineage copy of the per-repo verify-homepage-t1.sh that
-    # fell three versions behind — serial, one exit code, and the ARGUMENT as its
-    # same-origin filter, the bug the per-repo v2.2 fixes. A caller that still
-    # asks for it fails here instead of silently getting no crawl.
-    - name: Link crawl (T1) — retired
-      if: ${{ contains(inputs.checks, 'links') }}
-      shell: bash
-      run: |
-        echo "::error title=verify-homepage::checks: links was retired in ci-actions v1.15.0. Run the repo's own scripts/verify-homepage-t1.sh for the T1 link crawl, and drop 'links' from checks."
-        exit 1

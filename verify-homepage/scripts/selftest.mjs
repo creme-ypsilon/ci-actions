@@ -37,6 +37,12 @@
 //      summary alone — pinned cap by cap against a cut built by hand, then through the real render-check
 //      past 1 MiB, at exactly 900,000 bytes (byte for byte) and one byte over; a fault in the cut costs
 //      the summary, never the exit code
+//  10. live loopback origins, for what `file://` cannot show: the verify token is judged per redirect hop and
+//      never reaches a third party, the LiteSpeed cookie is really sent, a 4xx/5xx page fails every check
+//  11. config that runs nothing (an unknown check, no usable viewport, a broken nav-file) fails the run; 0 is a
+//      number; `fail-on-*` in any case
+//  12. the Tab-walk goes on through a shadow root and an iframe; a 0-height landmark that shows its content is
+//      not collapsed
 //
 // Run: node scripts/selftest.mjs (also runs in CI, before the live smoke).
 // Requires: npm ci && npx playwright install chromium.
@@ -44,7 +50,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import http from 'node:http';
+import { spawn, spawnSync } from 'node:child_process';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FIX = path.join(HERE, 'selftest');
@@ -74,9 +81,8 @@ function run(env, script = RUN) {
       ...process.env,
       GITHUB_STEP_SUMMARY: summaryPath,
       FORCE_COLOR: '0',
-      // The fleet default. `nav` is in the list so the nav-file's `landmarks`
-      // are read the way every caller reads them; the fixtures declare no
-      // `nav_selector`, so the nav inventory check itself is skipped.
+      // The fleet default. The fixtures have no nav-file, so the nav inventory check itself
+      // is skipped; a leg that writes one for its `landmarks` alone runs `render`.
       CHECKS: 'render,nav',
       WAIT_MS: '0',
       ...env,
@@ -194,6 +200,7 @@ const scoped = run({
   URLS: fixture('collapsed-drawer-footer.html'),
   VIEWPORTS: 'desktop:1200x800,mobile:390x844',
   FAIL_ON_STRUCTURE: 'true',
+  CHECKS: 'render',
   NAV_FILE: navFile,
 });
 try { fs.unlinkSync(navFile); } catch { /* ignore */ }
@@ -394,7 +401,7 @@ console.log("\n# the step summary stays under GitHub's limit (render-check end t
     const rowBytes = (n) => Buffer.byteLength(`- **iphone** (393×852) ❌ — ${lms(n).map((s) => `missing landmark ${s}`).join(' · ')}`) + 1;
     const L = Math.floor(((CAP - 12000) / 3 - rowBytes(0)) / (rowBytes(1) - rowBytes(0)));
     const pages = [1, 2, 3].map((p) => `file://${dir}/bad.html?p=${p}`).concat(`file://${dir}/good.html`).join(' ');
-    const rich = run({ ...GH, URLS: pages, CHECKS: 'render,nav,forms', NAV_FILE: nav(lms(L)) });
+    const rich = run({ ...GH, URLS: pages, CHECKS: 'render,forms', NAV_FILE: nav(lms(L)) });
     const log = reportOf(rich.stdout);
     const c = cutOf(rich.summary, log);
     check('3 bad pages + 1 good: exit 0, the report in the log once, over the cap, all 93 forms lines in it',
@@ -411,14 +418,14 @@ console.log("\n# the step summary stays under GitHub's limit (render-check end t
     check(`…the note counts the ${c.rows.length - c.keptRows.length} rows left out`, c.count);
     check('…and fills the room: the first row left out would not fit', c.fill, `${c.size} B`);
 
-    // The boundary: two `bad` pages, render + nav only (no annotation, so the log is the report). Past 1 MiB
+    // The boundary: two `bad` pages, render only (no annotation, so the log is the report). Past 1 MiB
     // first; then each landmark out (56 bytes: one item on each line) to just under 900,000 bytes, and the
     // pages' URLs, each printed once, lengthened to exactly 900,000 — the summary must be the report, byte
     // for byte — then one byte more.
     const ks = (n) => Array.from({ length: n }, (_, i) => `.k${String(i).padStart(5, '0')}`);
     const urlOf = (p, pad) => `file://${dir}/bad.html?${p}=${'x'.repeat(pad)}`;
     const room = 120 - urlOf('a', 0).replace(/[`|<>[\]*_~#]/g, '').length;   // what each heading shows of a pad
-    const two = (n, pad, extra = {}, script = RUN) => run({ ...GH, URLS: `${urlOf('a', Math.min(pad, room))} ${urlOf('b', pad - Math.min(pad, room))}`, NAV_FILE: nav(ks(n)), ...extra }, script);
+    const two = (n, pad, extra = {}, script = RUN) => run({ ...GH, URLS: `${urlOf('a', Math.min(pad, room))} ${urlOf('b', pad - Math.min(pad, room))}`, CHECKS: 'render', NAV_FILE: nav(ks(n)), ...extra }, script);
     const big = two(20000, 0);
     const b = cutOf(big.summary, big.stdout);
     check('two pages past 1 MiB: exit 0, the report in the log once; the summary cut to at most 900,000, page b left out and counted',
@@ -579,6 +586,9 @@ check('banner with a Reject: rejected, the label click lands, no finding, exit 0
   banRej.exit === 0 && /affordance PASS/.test(banRej.stdout) && !/\*\*label-click/.test(banRej.stdout), `exit=${banRej.exit} ${banRej.stdout.slice(-400)}`);
 check('banner with a Reject: the report says it rejected the banner (an interaction the reader must be able to see)',
   /ℹ️ [^\n]*rejected the cookie banner \(“Reject”\) to reach input#?target/.test(banRej.stdout), banRej.stdout);
+const banEl = run({ URLS: fixture('affordance-banner-reject-el.html'), ...BAN, CHECKS: 'affordance,consent', FAIL_ON_CONSENT: 'true' });
+check('a Greek banner («Απόρριψη όλων»): the reject `consent` sees is the one affordance presses — no finding, exit 0 (enforcing)',
+  banEl.exit === 0 && /banner found: 1 accept, 1 reject/.test(banEl.stdout) && /affordance PASS/.test(banEl.stdout) && /rejected the cookie banner \(“Απόρριψη όλων”\) to reach input#?target/.test(banEl.stdout), `exit=${banEl.exit} ${banEl.stdout.slice(-600)}`);
 const banAcc = run({ URLS: fixture('affordance-banner-accept-only.html'), ...BAN });
 check('banner with ONLY Accept: never accepted on the page\'s behalf — still a label-click finding',
   banAcc.exit === 1 && /\*\*label-click\*\* `input#target` — clicking the label text hit div/.test(banAcc.stdout) && !/rejected the cookie banner/.test(banAcc.stdout), `exit=${banAcc.exit} ${banAcc.stdout.slice(-400)}`);
@@ -688,7 +698,7 @@ function commonFamilyChecks(name, badName, goodName, { goodTally, pageText }) {
   const t = goodTally(lineOf(good, new RegExp(`${name} PASS`)));
   check(`${name}: GOOD page — the check really looked (${t.want})`, t.ok, lineOf(good, new RegExp(`${name} PASS`)));
   const both = (famFail, structFail, fixtureName) => run({
-    URLS: fixture(fixtureName), CHECKS: `render,nav,${name}`, VIEWPORTS: 'desktop:1000x800', NAV_FILE: redNav,
+    URLS: fixture(fixtureName), CHECKS: `render,${name}`, VIEWPORTS: 'desktop:1000x800', NAV_FILE: redNav,
     FAIL_ON_STRUCTURE: structFail, [FAILVAR(name)]: famFail,
   });
   const r4 = both('true', 'false', badName);
@@ -711,8 +721,6 @@ console.log('\n# UX families — opt-in, and the action.yml wiring');
   for (const n of all) {
     check(`action.yml: fail-on-${n} defaults to false and FAIL_ON_${n.toUpperCase()} reaches the script`,
       inputDefault(`fail-on-${n}`) === 'false' && new RegExp(`FAIL_ON_${n.toUpperCase()}: \\$\\{\\{ inputs\\.fail-on-${n} \\}\\}`).test(actionYml), String(inputDefault(`fail-on-${n}`)));
-    check(`action.yml: the install + run steps fire for checks: ${n}`,
-      (actionYml.match(new RegExp(`contains\\(inputs\\.checks, '${n}'\\)`, 'g')) || []).length >= 2);
   }
   check('action.yml: cls-budget defaults to 0.1 and CLS_BUDGET reaches the script', inputDefault('cls-budget') === '0.1' && /CLS_BUDGET: \$\{\{ inputs\.cls-budget \}\}/.test(actionYml));
   check('action.yml: consent-selector defaults to empty and CONSENT_SELECTOR reaches the script',
@@ -1084,7 +1092,7 @@ console.log('\n# crash guard (real render-check.mjs, injected fault)');
             if (arg && arg.mode) { fs.appendFileSync(process.env.AFF_CALLS, 'x'); throw new Error('injected affordance fault'); }
             return { vw: 800, scrollW: 800, overflow: false, offenders: [], landmarks: [] };
           }, mouse: { async click() {} } };
-        const ctx = { async newPage() { return page; }, async close() {}, async route() {} };
+        const ctx = { async newPage() { return page; }, async close() {}, async addCookies() {} };
         export const chromium = { async launch() { return { async newContext() { return ctx; }, async close() {} }; } };
       `);
       const inspect = (failOnAffordance) => {
@@ -1162,6 +1170,315 @@ console.log('\n# crash guard (real render-check.mjs, injected fault)');
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Live loopback origins, for what `file://` cannot show: request headers, redirects and HTTP statuses.
+// The servers live in this process, so the entrypoint runs through an async spawn (spawnSync would block them).
+function runLive(env) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vh-live-'));
+  const child = spawn(process.execPath, [RUN], {
+    cwd: path.dirname(HERE),
+    env: {
+      ...process.env, GITHUB_STEP_SUMMARY: path.join(dir, 'summary.md'), FORCE_COLOR: '0', CHECKS: 'render',
+      VIEWPORTS: 'desktop:1000x800', NAV_FILE: '', WAIT_MS: '0', ...env,
+    },
+  });
+  let stdout = '', stderr = '';
+  child.stdout.on('data', (d) => { stdout += d; });
+  child.stderr.on('data', (d) => { stderr += d; });
+  return new Promise((resolve) => child.on('close', (exit) => {
+    fs.rmSync(dir, { recursive: true, force: true });
+    resolve({ exit, stdout, stderr });
+  }));
+}
+// `routes`: path → [status, headers, body], or what makes one of the request. Every request is logged with the
+// headers under test.
+async function serve(routes) {
+  const seen = [];
+  const server = http.createServer((q, a) => {
+    const at = q.url.split('?')[0];
+    seen.push({ at, token: q.headers['x-verify-source'] || '', cookie: q.headers.cookie || '' });
+    const route = routes[at] || [404, { 'content-type': 'text/plain' }, 'not here'];
+    const [status, headers, body] = typeof route === 'function' ? route(q) : route;
+    a.writeHead(status, { 'cache-control': 'no-store', ...headers });
+    a.end(body);
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  return { seen, port: server.address().port, close: () => { server.closeAllConnections(); server.close(); } };
+}
+const HTML = { 'content-type': 'text/html; charset=utf-8' };
+const chrome = (main) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>t</title></head><body><header style="height:60px"><a class="nav" href="/">Home</a></header><main style="min-height:100px">${main}</main><footer style="height:60px">foot</footer></body></html>`;
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+
+console.log('\n# the verify token — judged per redirect hop, on every page the action opens');
+{
+  const TOKEN = 'selftest-token';
+  // The third party is `localhost`, the site 127.0.0.1: two sites to Chromium, so the iframe may leave the process.
+  const third = await serve({
+    '/landing': [200, HTML, chrome('landed')], '/frame': [200, HTML, '<p>frame</p>'], '/pixel.png': [200, { 'content-type': 'image/png' }, PNG],
+    '/direct.png': [200, { 'content-type': 'image/png' }, PNG], '/data': [200, { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' }, '{}'],
+  });
+  const off = (p) => [302, { location: `http://localhost:${third.port}${p}` }, ''];
+  const site = await serve({
+    '/': [200, HTML, chrome(`<img src="/img-off" alt=""><img src="/hop-1" alt=""><img src="http://localhost:${third.port}/direct.png" alt=""><iframe src="/frame-off" title="f"></iframe><script>fetch('/fetch-off').catch(() => {})</script>`)],
+    '/nav-off': off('/landing'), '/img-off': off('/pixel.png'), '/frame-off': off('/frame'), '/fetch-off': off('/data'),
+    '/hop-1': [302, { location: '/hop-2' }, ''], '/hop-2': [200, { 'content-type': 'image/png' }, PNG],
+    '/favicon.ico': [204, {}, ''],
+  });
+  const navPath = path.join(os.tmpdir(), `vh-live-nav-${process.pid}.json`);
+  fs.writeFileSync(navPath, JSON.stringify({ nav_selector: 'header a.nav', items: [{ label: 'Home', href: '/' }] }));
+  const base = `http://127.0.0.1:${site.port}`;
+  try {
+    // render, nav and both motion contexts: the four places a page is opened.
+    const env = { URLS: `${base}/ ${base}/nav-off`, CHECKS: 'render,nav,motion', NAV_FILE: navPath, FAIL_ON_STRUCTURE: 'false' };
+    const r = await runLive({ ...env, VERIFY_TOKEN: TOKEN });
+    const at = (s, p) => s.seen.filter((q) => q.at === p);
+    const leaks = (p) => { const q = at(third, p); return q.length > 0 && q.every((x) => !x.token); };
+    const shape = (q) => JSON.stringify(q.map((x) => [x.at, !!x.token]));
+    check('the run completes: the page passes render and nav', r.exit === 0 && /\*\*desktop\*\* \(1000×800\) ✅/.test(r.stdout) && /nav inventory\*\* ✅/.test(r.stdout), `exit=${r.exit} ${r.stdout.slice(-400)}${r.stderr.slice(-200)}`);
+    for (const [what, p] of [['a navigation', '/landing'], ['an image', '/pixel.png'], ['an iframe', '/frame'], ['a page fetch()', '/data'], ['(control) a direct third-party image', '/direct.png']]) {
+      check(`${what} redirected off-host reaches the third party WITHOUT the token`.replace(/^(\(control\).*image) redirected off-host/, '$1'), leaks(p), shape(at(third, p)));
+    }
+    check('all four pages of the first URL (render, nav, both motion contexts) sent the token from the first request',
+      at(site, '/').length === 4 && at(site, '/').every((q) => q.token === TOKEN), shape(at(site, '/')));
+    check('a first-party → first-party redirect carries it on both hops',
+      at(site, '/hop-1').length > 0 && at(site, '/hop-2').length > 0 && [...at(site, '/hop-1'), ...at(site, '/hop-2')].every((q) => q.token === TOKEN), shape([...at(site, '/hop-1'), ...at(site, '/hop-2')]));
+
+    // LiteSpeed Guest Mode's cookie: with the token and without it, to the site only.
+    const vary = (q) => /(^|; )_lscache_vary=1(;|$)/.test(q.cookie);
+    check('with a token, every request to the site carries _lscache_vary=1 and none to the third party does',
+      site.seen.length > 0 && site.seen.every(vary) && !third.seen.some(vary), JSON.stringify([...new Set(site.seen.map((q) => q.cookie))]));
+    site.seen.length = 0;
+    await runLive({ URLS: `${base}/` });
+    check('without a token it does too, and no token header is sent', at(site, '/').length === 1 && site.seen.every((q) => vary(q) && !q.token), JSON.stringify(site.seen.slice(0, 2)));
+
+    // A header Chromium refuses: the page must load without it, not hang to the 35 s timeout.
+    const bad = await runLive({ URLS: `${base}/`, VERIFY_TOKEN: 'two\nlines' });
+    check('a token that is no header value: the page still loads and passes, and the report says it was not sent',
+      bad.exit === 0 && /✅ \*\*PASS\*\*/.test(bad.stdout) && /refused the verify token/.test(bad.stdout), `exit=${bad.exit} ${bad.stdout.slice(-300)}`);
+  } finally {
+    site.close(); third.close(); fs.rmSync(navPath, { force: true });
+  }
+
+  const { requestScope } = await import(pathToFileURL(path.join(HERE, 'request-scope.mjs')).href).catch(() => ({}));
+  const allows = (urls, u) => requestScope?.(urls.split(' ')).allows(u);
+  check('scope: an https site gets it over https, www and apex included, never over http',
+    allows('https://www.example.test/a', 'https://example.test/b') === true && allows('https://example.test/', 'https://www.example.test/') === true &&
+      allows('https://www.example.test/', 'http://www.example.test/') === false && allows('https://www.example.test/', 'http://example.test/') === false);
+  check('scope: an http site gets it over http, and over https after an upgrade',
+    allows('http://example.test/', 'http://example.test/x') === true && allows('http://example.test/', 'https://www.example.test/x') === true);
+  check('scope: another host, a look-alike, another port and a non-http scheme never get it',
+    ['https://other.test/', 'https://example.test.other.test/', 'https://sub.example.test/', 'https://example.test:8443/', 'ws://example.test/', 'nonsense'].every((u) => allows('https://example.test/', u) === false));
+}
+
+// ---------------------------------------------------------------------------
+console.log('\n# HTTP status — an error page is a page that did not load, whatever chrome it wears');
+{
+  // The error pages are the healthy page under another status, so only the status can tell them apart.
+  const page = chrome('<h1>Fine</h1>');
+  // A bot challenge: 403, a script that sets the cookie, then the same URL again. What answers then is the page.
+  const challenge = (then) => (q) => (/passed=1/.test(q.headers.cookie || '') ? then
+    : [403, HTML, '<!doctype html><title>One moment</title><script>document.cookie = "passed=1"; setTimeout(() => location.reload(), 600);</script>']);
+  const site = await serve({ '/': [200, HTML, page], '/gone': [404, HTML, page], '/broken': [500, HTML, page], '/moved': [302, { location: '/gone' }, ''], '/favicon.ico': [204, {}, ''],
+    '/challenged': challenge([200, HTML, page]), '/challenged-down': challenge([503, HTML, page]) });
+  const navPath = path.join(os.tmpdir(), `vh-status-nav-${process.pid}.json`);
+  fs.writeFileSync(navPath, JSON.stringify({ nav_selector: 'header a.nav', items: [{ label: 'Home', href: '/' }] }));
+  const base = `http://127.0.0.1:${site.port}`;
+  try {
+    const ok = await runLive({ URLS: `${base}/`, CHECKS: 'render,nav', NAV_FILE: navPath });
+    check('control: the same markup under a 200 passes render and nav', ok.exit === 0 && /✅ \*\*PASS\*\* — 2 checks/.test(ok.stdout), ok.stdout.slice(-300));
+    for (const [p, code] of [['/gone', 404], ['/broken', 500], ['/moved', 404]]) {
+      const r = await runLive({ URLS: base + p, CHECKS: 'render,nav', NAV_FILE: navPath });
+      check(`${p}: render and nav both fail and name HTTP ${code}, exit 1`,
+        r.exit === 1 && new RegExp(`\\*\\*desktop\\*\\*[^\\n]* ❌ — load error: HTTP ${code}`).test(r.stdout) && new RegExp(`nav inventory\\*\\* ❌ — error: HTTP ${code}`).test(r.stdout) && /2\/2 checks broke/.test(r.stdout), `exit=${r.exit} ${r.stdout.slice(-400)}`);
+    }
+    const passed = await runLive({ URLS: `${base}/challenged`, CHECKS: 'render,nav,forms', NAV_FILE: navPath, FAIL_ON_FORMS: 'true', WAIT_MS: '1200' });
+    check('a 403 whose script loads the page again: the page that comes is checked, and passes',
+      passed.exit === 0 && /✅ \*\*PASS\*\* — 2 checks/.test(passed.stdout) && /forms PASS/.test(passed.stdout) && !/HTTP 403/.test(passed.stdout), `exit=${passed.exit} ${passed.stdout.slice(-500)}`);
+    const down = await runLive({ URLS: `${base}/challenged-down`, CHECKS: 'render', WAIT_MS: '1200' });
+    check('…and one that then answers 503 fails as HTTP 503', down.exit === 1 && /load error: HTTP 503/.test(down.stdout), `exit=${down.exit} ${down.stdout.slice(-400)}`);
+    const soft = await runLive({ URLS: `${base}/gone`, CHECKS: 'render,nav', NAV_FILE: navPath, FAIL_ON_STRUCTURE: 'false' });
+    check('report-only: the same rows, exit 0', soft.exit === 0 && /2\/2 checks broke/.test(soft.stdout), `exit=${soft.exit}`);
+    const FAMS = ['affordance', 'focus', 'forms', 'target', 'motion', 'consent'];
+    const on = Object.fromEntries(FAMS.map((f) => [`FAIL_ON_${f.toUpperCase()}`, 'true']));
+    const fam = await runLive({ URLS: `${base}/gone`, CHECKS: FAMS.join(','), ...on });
+    check('every opt-in family, motion\'s own contexts included: "could not look" with the status, never a PASS, exit 1',
+      fam.exit === 1 && FAMS.every((f) => new RegExp(`${f} could not look[^\\n]*HTTP 404`).test(fam.stdout) && !new RegExp(`${f} PASS`).test(fam.stdout)), `exit=${fam.exit} ${fam.stdout.slice(-900)}`);
+    const famSoft = await runLive({ URLS: `${base}/gone`, CHECKS: FAMS.join(',') });
+    check('…and report-only families exit 0 on it', famSoft.exit === 0 && /motion could not look/.test(famSoft.stdout), `exit=${famSoft.exit}`);
+    const beside = await runLive({ URLS: `${base}/gone`, CHECKS: 'render,affordance', FAIL_ON_STRUCTURE: 'false', FAIL_ON_AFFORDANCE: 'true' });
+    check('affordance beside render, on a page that did not load: a fault of its own, not a PASS over 0 viewports',
+      beside.exit === 1 && /affordance could not look[^\n]*HTTP 404/.test(beside.stdout) && !/affordance PASS/.test(beside.stdout), `exit=${beside.exit} ${beside.stdout.slice(-300)}`);
+  } finally {
+    site.close(); fs.rmSync(navPath, { force: true });
+  }
+}
+
+// ---------------------------------------------------------------------------
+console.log('\n# config that runs nothing is an error, not a green run');
+{
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vh-cfg-'));
+  const file = (name, text) => { const p = path.join(dir, name); fs.writeFileSync(p, text); return p; };
+  // A healthy page, and one that overflows by 1px and whose landmarks overlap by 3px: inside the default tolerances.
+  const page = (body) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><style>body{margin:0}header,main,footer{height:60px}</style></head><body>${body}</body></html>`;
+  const healthy = pathToFileURL(file('ok.html', page('<header><a class="nav" href="/">Home</a></header><main>m</main><footer>f</footer>'))).href;
+  const tight = pathToFileURL(file('tight.html', page('<header>h</header><main style="margin-top:-3px">m</main><footer>f</footer><div style="width:calc(100% + 1px);height:5px"></div>'))).href;
+  const cfg = (env) => run({ URLS: healthy, VIEWPORTS: 'desktop:1000x800', NAV_FILE: '', CHECKS: 'render', ...env });
+  // Exit 1 enforcing and 0 report-only, the line in both, never a PASS.
+  const errors = (what, env, re) => {
+    const hard = cfg(env);
+    const soft = cfg({ ...env, FAIL_ON_STRUCTURE: 'false' });
+    check(`${what}: exit 1, named, no PASS; report-only exits 0`,
+      hard.exit === 1 && re.test(hard.stdout) && re.test(hard.summary) && !/\*\*PASS\*\*/.test(hard.stdout + soft.stdout) && soft.exit === 0 && re.test(soft.stdout) && !/crashed/.test(hard.stderr + soft.stderr),
+      `exit ${hard.exit}/${soft.exit} ${hard.stdout.slice(-400)}${hard.stderr.slice(0, 200)}`);
+    return hard;
+  };
+  try {
+    const good = cfg({ CHECKS: 'render,nav' });
+    check('control: a healthy page, no nav-file: exit 0, a PASS, the documented nav skip, no config line',
+      good.exit === 0 && /✅ \*\*PASS\*\* — 1 checks/.test(good.stdout) && /_skipped — no nav-file configured_/.test(good.stdout) && !/config error|⚠️/.test(good.stdout), good.stdout);
+
+    // (a) checks
+    const cased = cfg({ CHECKS: 'Render,FORMS' });
+    check('checks is case-insensitive: `Render,FORMS` runs both', cased.exit === 0 && /✅ \*\*PASS\*\* — 1 checks/.test(cased.stdout) && /forms PASS/.test(cased.stdout), cased.stdout);
+    const typo = errors('an unknown check (`rendr,nav,forms`)', { CHECKS: 'rendr,nav,forms' }, /config error[^\n]*checks: "rendr" is not a check; the known ones are render, nav, affordance, focus, forms, target, motion, consent/);
+    check('…and the known ones beside it still run', /forms PASS/.test(typo.stdout), typo.stdout);
+    errors('only an unknown check (`rendr`)', { CHECKS: 'rendr' }, /"rendr" is not a check/);
+    errors('a checks list with no name in it (` , `)', { CHECKS: ' , ' }, /checks: names no check/);
+
+    // (c) viewports
+    errors('viewports that parse to nothing (`,`)', { VIEWPORTS: ',' }, /viewports: no usable entry/);
+    errors('…with an opt-in family alone: no PASS over 0 viewports', { VIEWPORTS: ',', CHECKS: 'forms' }, /viewports: no usable entry/);
+    const sizes = errors('viewports that are no size, beside a good one', { VIEWPORTS: 'desktop:1000x800,phone,iphone:393by852,0x800,a:b:390' }, /viewports: "phone" is neither W nor WxH/);
+    check('…each named, and the good one still runs', ['iphone:393by852', '0x800', 'a:b:390'].every((v) => sizes.stdout.includes(`viewports: "${v}" is neither W nor WxH`)) && /\*\*desktop\*\* \(1000×800\) ✅/.test(sizes.stdout), sizes.stdout);
+    const forms = cfg({ VIEWPORTS: '390,wide:1200,tab:768x1024' });
+    check('…and [name:]W is one: `390,wide:1200,tab:768x1024`', forms.exit === 0 && /Viewports: 390w 390×800 · wide 1200×1080 · tab 768×1024/.test(forms.stdout), forms.stdout);
+
+    // (d) the nav-file
+    const broken = { CHECKS: 'render,nav', NAV_FILE: file('broken.json', '{ "landmarks": ["#mine"], ') };
+    const b = errors('a nav-file that does not parse', broken, /nav inventory\*\* ❌ — nav-file unparseable/);
+    check('…and the run says render fell back to the default landmarks', /⚠️ nav-file unparseable[^\n]*render measures the default header, main and footer/.test(b.stdout), b.stdout);
+    const bare = cfg({ ...broken, CHECKS: 'render' });
+    check('…under `checks: render` too, where it fails nothing', bare.exit === 0 && /⚠️ nav-file unparseable[^\n]*default header, main and footer/.test(bare.stdout), bare.stdout);
+    errors('a nav-file with no nav_selector', { CHECKS: 'render,nav', NAV_FILE: file('bare.json', '{"items":[{"label":"Home","href":"/"}]}') }, /nav inventory\*\* ❌ — the nav-file declares no nav selector/);
+    const only = file('only-landmarks.json', '{"landmarks":["main"]}');
+    const landmarks = cfg({ CHECKS: 'render,nav', NAV_FILE: only });
+    check('a nav-file that holds landmarks alone: nav is skipped and says why, exit 0',
+      landmarks.exit === 0 && /Nav inventory: _skipped — the nav-file declares no nav selector and no items_/.test(landmarks.stdout) && !/nav inventory\*\*/.test(landmarks.stdout), landmarks.stdout);
+    const theirs = cfg({ CHECKS: 'render,nav', NAV_FILE: file('only-aside.json', '{"landmarks":["aside"]}') });
+    check('…and render measures them: one the page lacks is a finding', theirs.exit === 1 && /missing landmark aside/.test(theirs.stdout) && /1\/1 checks broke/.test(theirs.stdout), theirs.stdout);
+    errors('…and `nav` alone over it graded nothing', { CHECKS: 'nav', NAV_FILE: only }, /nothing was graded: nav is the only check and it was skipped/);
+    const two = cfg({ URLS: `${tight} ${tight}?again`, MAX_URLS: '1' });
+    check('URLs past max-urls are counted out loud, and a list that fits says nothing',
+      two.exit === 0 && /⚠️ max-urls: 1 of 2 URLs are checked/.test(two.stdout) && !/max-urls/.test(cfg({ URLS: tight, MAX_URLS: '1' }).stdout), two.stdout.slice(0, 500));
+    const noted = cfg({ URLS: `# the front page\r\n${tight}   # and nothing else\n\t# ${tight}?again` });
+    check('a `# note` in urls is no page, wherever its line starts', noted.exit === 0 && /✅ \*\*PASS\*\* — 1 checks/.test(noted.stdout), noted.stdout.slice(0, 500));
+    const marks = cfg({ NAV_FILE: file('marks.json', '{"landmarks":"main"}') });
+    check('a `landmarks` that is no list falls back out loud', /⚠️ nav-file: landmarks is not a list[^\n]*default header, main and footer/.test(marks.stdout), marks.stdout);
+
+    // (e) zero rows
+    errors('nav alone, its nav-file missing', { CHECKS: 'nav', NAV_FILE: path.join(dir, 'none.json') }, /nothing was graded: nav is the only check and it was skipped/);
+    const beside = cfg({ CHECKS: 'nav,forms', NAV_FILE: path.join(dir, 'none.json') });
+    check('nav skipped beside a family that ran: exit 0, the family PASS, no structure PASS over 0 checks',
+      beside.exit === 0 && /forms PASS/.test(beside.stdout) && /structure not graded/.test(beside.stdout) && !/\*\*PASS\*\*/.test(beside.stdout), beside.stdout);
+
+    // Numbers: 0 is a value, and what is no number is the default out loud.
+    const slack = cfg({ URLS: tight });
+    check('control: 1px of overflow and 3px of overlap are within the default tolerances', slack.exit === 0, slack.stdout);
+    const zero = cfg({ URLS: tight, OVERFLOW_TOL: '0', OVERLAP_TOL: '0' });
+    check('overflow-tolerance: 0 and overlap-tolerance: 0 are honoured: both are findings', zero.exit === 1 && /horizontal overflow: scrollW 1001/.test(zero.stdout) && /overlap header ∩ main \(1000×3px\)/.test(zero.stdout), zero.stdout);
+    // Overflows 1.5 s after load: measured at ~0.5 s (network idle) without the wait, past 1.7 s with the default.
+    const late = pathToFileURL(file('late.html', page('<header>h</header><main>m</main><footer>f</footer><script>addEventListener("load", () => setTimeout(() => { document.querySelector("footer").style.width = "3000px"; }, 1500))</script>'))).href;
+    const waits = ['0', ''].map((w) => cfg({ URLS: late, WAIT_MS: w }).exit);
+    check('wait-ms: 0 waits for nothing; empty is the default 1200', waits.join() === '0,1', `exits ${waits}`);
+    const words = cfg({ URLS: tight, OVERFLOW_TOL: 'none', OVERLAP_TOL: 'none', CLS_BUDGET: 'lots', MAX_URLS: 'all', WAIT_MS: 'short' });
+    check('a non-number falls back to the default and says so, input by input',
+      words.exit === 0 && [['overflow-tolerance', 'none', 2], ['overlap-tolerance', 'none', 4], ['cls-budget', 'lots', 0.1], ['max-urls', 'all', 12], ['wait-ms', 'short', 1200]]
+        .every(([i, v, d]) => words.stdout.includes(`⚠️ ${i}: "${v}" is not a number, so the default ${d} is used`)), words.stdout);
+
+    // fail-on-*
+    const bad = { URLS: fixture('forms-bad.html'), CHECKS: 'forms' };
+    for (const v of ['True', ' TRUE ']) {
+      const r = cfg({ ...bad, FAIL_ON_FORMS: v });
+      check(`fail-on-forms: ${JSON.stringify(v)} blocks`, r.exit === 1 && /forms FAIL/.test(r.stdout) && !/neither true nor false/.test(r.stdout), `exit=${r.exit}`);
+    }
+    const yes = cfg({ ...bad, FAIL_ON_FORMS: 'yes' });
+    check('fail-on-forms: yes stays report-only and is reported', yes.exit === 0 && /⚠️ fail-on-forms: "yes" is neither true nor false, so it is read as false \(report-only\)/.test(yes.stdout), yes.stdout.slice(0, 400));
+    const red = { URLS: fixture('collapsed-drawer-footer.html') };
+    const off = cfg({ ...red, FAIL_ON_STRUCTURE: 'False' });
+    check('fail-on-structure: False is report-only', off.exit === 0 && /WARN \(report-only\)/.test(off.stdout), `exit=${off.exit}`);
+    const no = cfg({ ...red, FAIL_ON_STRUCTURE: 'no' });
+    check('fail-on-structure: no stays blocking and is reported', no.exit === 1 && /⚠️ fail-on-structure: "no" is neither true nor false, so it is read as true \(blocking\)/.test(no.stdout), no.stdout.slice(0, 400));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // The wiring: a step skipped by its `if:` leaves the job green, so only the retired-links step may have one.
+  const yml = fs.readFileSync(path.join(HERE, '..', 'action.yml'), 'utf8');
+  const steps = yml.slice(yml.indexOf('\n  steps:')).split(/\n    - name: /).slice(1);
+  check('action.yml: the retired-links step runs first and is the only one with an `if:`',
+    steps.length === 3 && /^Link crawl/.test(steps[0]) && /\n      if: /.test(steps[0]) && !steps.slice(1).some((s) => /\n      if: /.test(s)), JSON.stringify(steps.map((s) => s.slice(0, 60))));
+}
+
+// ---------------------------------------------------------------------------
+console.log('\n# focus — the walk goes on through a shadow root and an iframe, and judges what is inside, never the host');
+{
+  const { chromium } = await import('playwright');
+  const { runFocus, FOCUS } = await import(pathToFileURL(path.join(HERE, 'focus.mjs')).href);
+  const browser = await chromium.launch({ args: ['--no-sandbox'] });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1000, height: 800 } });
+    const walk = async (html, opts) => { await page.setContent(html); return runFocus(page, opts); };
+    const list = (r) => r.findings.map((f) => `${f.rule} ${f.sel}`).join(' | ');
+    await page.goto(fixture('focus-embed.html'));
+    const r = await runFocus(page);
+    check('the link after all three embeds is reached, and its missing ring is a finding', /focus-no-indicator a#after/.test(list(r)), `${list(r)} ${JSON.stringify(r.stats)}`);
+    check('open shadow root: the inner button with no ring is the finding, named through its host', /focus-no-indicator x-open >> button#noring/.test(list(r)), list(r));
+    check('open shadow root: an inner button wholly under a cover is obscured, by that cover',
+      r.findings.some((f) => f.rule === 'focus-obscured' && f.sel === 'x-open >> button#under' && /x-open >> [^,]*span\.cover/.test(f.detail)), JSON.stringify(r.findings));
+    check('no host is charged, and nothing else is (3 findings; ringed inner buttons are clean)', r.findings.length === 3 && !r.fault, `${list(r)} ${r.fault}`);
+    check('12 stops: 2 links, 8 inner buttons, the closed root and the iframe once each; the tally names the closed root',
+      r.stats.stops === 12 && r.stats.thirdParty === 1 && r.stats.unread === 1 && /1 closed shadow root\(s\) not readable/.test(FOCUS.tally(r.stats)), JSON.stringify(r.stats));
+    check('a walk that came all the way round leaves no note', r.notes.length === 0, JSON.stringify(r.notes));
+
+    // A closed root whose content overflows its box is no scroller, so its host is still charged with nothing.
+    const spill = await walk(`<x-c style="display:block;height:20px"></x-c><a id="next" href="#n" style="outline:none">next</a><script>
+      document.querySelector('x-c').attachShadow({ mode: 'closed' }).innerHTML = '<button>a</button><br><br><br><button>b</button><button>c</button><button>d</button><button>e</button><button>f</button><button>g</button>';</script>`);
+    check('closed root overflowing its host: no finding on the host, and the walk goes on past it', /focus-no-indicator a#next/.test(list(spill)) && spill.findings.length === 1 && spill.stats.unread === 1, `${list(spill)} ${JSON.stringify(spill)}`);
+
+    const inner = '<button>1</button><button>2</button><button>3</button>';
+    const first = await walk(`<iframe title="e" srcdoc="${inner}"></iframe><a id="late" href="#x" style="outline:none">late</a>`);
+    check('an iframe that is the FIRST stop does not read as "came all the way round" on its second button', /focus-no-indicator a#late/.test(list(first)), `${list(first)} ${JSON.stringify(first.stats)}`);
+    const capped = await walk(`<a href="#a">a</a><iframe title="e" srcdoc="${inner.repeat(5)}"></iframe><a href="#b">b</a>`, { max: 8 });
+    check('an embed that uses up the cap ends the walk with a note', capped.notes.some((n) => /8-stop cap/.test(n)), JSON.stringify(capped));
+    const stuck = await walk('<a id="trap" href="#a">a</a><a href="#b">b</a><script>document.querySelector("#trap").addEventListener("keydown", (e) => e.preventDefault())</script>');
+    check('focus that stops moving on an ordinary element ends the walk, and a note says where', stuck.stats.stops === 1 && stuck.notes.some((n) => /stayed on a#trap/.test(n)), JSON.stringify(stuck));
+  } finally {
+    await browser.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
+console.log('\n# a 0-height landmark that shows its content is not collapsed; one that shows nothing still is');
+{
+  const OK = ['ok-fixed', 'ok-floats', 'ok-fixed-in-clip', 'ok-shadow'];
+  const BAD = ['bad-empty', 'bad-clipped', 'bad-clipped-inside', 'bad-hidden', 'bad-transparent', 'bad-sr-only', 'bad-clip-path', 'bad-drawer', 'bad-ancestor'];
+  const nav = path.join(os.tmpdir(), `vh-zero-${process.pid}.json`);
+  const grade = (ids) => {
+    fs.writeFileSync(nav, JSON.stringify({ landmarks: ids.map((i) => `#${i}`) }));
+    return run({ URLS: fixture('landmark-zero-height.html'), CHECKS: 'render', VIEWPORTS: 'desktop:1000x800,phone:390x800', NAV_FILE: nav });
+  };
+  const collapsed = (r, id) => count(r.stdout, `collapsed landmark ${id} (0-height)`);
+  try {
+    const ok = grade(OK);
+    check('a fixed navbar, floats, a fixed bar in a clipping landmark or in a shadow root: enforcing PASS',
+      ok.exit === 0 && /\*\*PASS\*\*/.test(ok.stdout), `exit=${ok.exit} ${ok.stdout.slice(0, 700)}`);
+    const bad = grade(BAD);
+    for (const id of BAD) check(`${id}: still collapsed, at both viewports`, bad.exit === 1 && collapsed(bad, id) === 2, `×${collapsed(bad, id)} ${bad.stdout.slice(0, 900)}`);
+  } finally {
+    fs.rmSync(nav, { force: true });
   }
 }
 

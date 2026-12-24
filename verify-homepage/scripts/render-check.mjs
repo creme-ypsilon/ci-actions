@@ -38,6 +38,7 @@ import { FORMS } from './forms.mjs';
 import { TARGET } from './target.mjs';
 import { MOTION } from './motion.mjs';
 import { CONSENT } from './consent.mjs';
+import { requestScope, attachToken } from './request-scope.mjs';
 
 // ---- crash guard — MUST stay the first top-level statement after the imports ----
 // A fault in this tool (Chromium failing to launch, a malformed verify-nav.json, a
@@ -66,16 +67,28 @@ import { CONSENT } from './consent.mjs';
 // node 22.22), while a stray un-awaited rejection (a `page.goto` whose promise
 // escapes) surfaces as `unhandledRejection`. Registering only the first would leave
 // that second class exiting 1 regardless of `fail-on-structure`.
+//
+// The two readers below are function declarations for the same reason: hoisted, so the guard may call them at
+// any point, and the guard and the run cannot read one input two ways.
+function checkNames() {
+  return (process.env.CHECKS || 'render,nav').split(/[\s,]+/).map((s) => s.trim().toLowerCase()).filter(Boolean);
+}
+// `fail-on-<name>`, true/false in any case. Anything else is the default, and the run says so (configNotes).
+function failOn(name) {
+  const raw = (process.env[`FAIL_ON_${name.toUpperCase()}`] || '').trim().toLowerCase();
+  return raw === 'true' || (raw !== 'false' && name === 'structure');
+}
 const onCrash = (kind) => (err) => {
   // Mirrors the per-gate consts' rule, read order-immunely: render/nav default to BLOCK, every opt-in
   // family to report-only. A run governed by opt-in gates ALONE is governed by their switches, so a tool
   // fault can never newly-block a report-mode caller of a check that is report-only.
-  const checks = (process.env.CHECKS || 'render,nav').split(/[\s,]+/);
+  const checks = checkNames();
   const gates = [];
-  if (checks.includes('render') || checks.includes('nav')) gates.push(['fail-on-structure', (process.env.FAIL_ON_STRUCTURE || '') !== 'false']);
+  if (checks.includes('render') || checks.includes('nav')) gates.push(['fail-on-structure', failOn('structure')]);
   for (const n of ['affordance', 'focus', 'forms', 'target', 'motion', 'consent']) {
-    if (checks.includes(n)) gates.push([`fail-on-${n}`, process.env[`FAIL_ON_${n.toUpperCase()}`] === 'true']);
+    if (checks.includes(n)) gates.push([`fail-on-${n}`, failOn(n)]);
   }
+  if (!gates.length) gates.push(['fail-on-structure', failOn('structure')]); // no known check: a config error, structure's
   const failing = gates.some((g) => g[1]);
   const setting = (failing ? gates.filter((g) => g[1]) : gates).map((g) => g[0]).join(' / ') || 'fail-on-structure';
   // Inline sanitisation: the module's `safe()` is a const defined below and is in
@@ -116,28 +129,53 @@ process.on('uncaughtException', onCrash('uncaughtException'));
 process.on('unhandledRejection', onCrash('unhandledRejection'));
 
 const env = process.env;
-const URLS = (env.URLS || '').split(/\s+/).map((s) => s.trim()).filter(Boolean);
-const CHECKS = new Set((env.CHECKS || 'render,nav').split(/[\s,]+/).map((s) => s.trim()).filter(Boolean));
-const FAIL = env.FAIL_ON_STRUCTURE !== 'false'; // default true → BLOCK
-const FAIL_AFF = env.FAIL_ON_AFFORDANCE === 'true'; // default false → report-only (the opposite default, on purpose)
+// To YAML a `# note` inside a `urls: |` block is text: it is dropped, to the end of its line.
+const URLS = (env.URLS || '').replace(/(^|\s)#.*/gm, '$1').split(/\s+/).filter(Boolean);
+// What the caller configured that cannot be done as asked. An ERROR would leave a check silently not run, so it
+// fails the run (exit 1 unless fail-on-structure is false); a NOTE fell back to a default, and says which.
+const configErrors = [];
+const configNotes = [];
+const KNOWN_CHECKS = ['render', 'nav', 'affordance', 'focus', 'forms', 'target', 'motion', 'consent'];
+const CHECKS = new Set(checkNames());
+for (const name of CHECKS) {
+  if (KNOWN_CHECKS.includes(name)) continue;
+  CHECKS.delete(name);
+  configErrors.push(`checks: "${name}" is not a check; the known ones are ${KNOWN_CHECKS.join(', ')}`);
+}
+if (!CHECKS.size && !configErrors.length) configErrors.push(`checks: names no check; the known ones are ${KNOWN_CHECKS.join(', ')}`);
+for (const name of ['structure', ...KNOWN_CHECKS.slice(2)]) {
+  const raw = (env[`FAIL_ON_${name.toUpperCase()}`] || '').trim();
+  if (raw && !/^(true|false)$/i.test(raw)) configNotes.push(`fail-on-${name}: "${raw}" is neither true nor false, so it is read as ${failOn(name) ? 'true (blocking)' : 'false (report-only)'}`);
+}
+// A number input: 0 is a value, empty is the default, and what is no number is the default out loud.
+const num = (name, input, dflt, parse = (v) => parseInt(v, 10)) => {
+  const raw = (env[name] || '').trim();
+  if (!raw) return dflt;
+  const v = parse(raw);
+  if (Number.isFinite(v)) return Math.max(0, v);
+  configNotes.push(`${input}: "${raw}" is not a number, so the default ${dflt} is used`);
+  return dflt;
+};
+const FAIL = failOn('structure'); // default true → BLOCK
+const FAIL_AFF = failOn('affordance'); // default false → report-only (the opposite default, on purpose)
 const STRUCTURE = CHECKS.has('render') || CHECKS.has('nav');
 // The v1.27.0 families: each opt-in via `checks`, each judged by its OWN switch (default false → report-only).
 const FAMILIES = [FOCUS, FORMS, TARGET, MOTION, CONSENT]
   .filter((f) => CHECKS.has(f.name))
-  .map((f) => ({ ...f, fail: env[`FAIL_ON_${f.name.toUpperCase()}`] === 'true', byUrl: [], faults: [], stats: {} }));
+  .map((f) => ({ ...f, fail: failOn(f.name), byUrl: [], faults: [], stats: {} }));
 // Page-sharing families run in this order on the render page load, read-only ones first, the Tab-walk
 // after them; `affordance` (it clicks, then restores) is last of all. `motion` has its own contexts.
 const PAGE_ORDER = ['consent', 'forms', 'target', 'focus'];
 const PAGE_FAMILIES = PAGE_ORDER.map((n) => FAMILIES.find((f) => f.name === n)).filter(Boolean);
 const OWN_FAMILIES = FAMILIES.filter((f) => f.own);
-const CLS_BUDGET = Number.isFinite(parseFloat(env.CLS_BUDGET)) ? parseFloat(env.CLS_BUDGET) : 0.1;
+const CLS_BUDGET = num('CLS_BUDGET', 'cls-budget', 0.1, parseFloat);
 const CONSENT_SELECTOR = (env.CONSENT_SELECTOR || '').trim();
 const CONSENT_ALLOW = (env.CONSENT_ALLOW || '').trim();
-const MAX_URLS = Math.max(1, parseInt(env.MAX_URLS || '12', 10) || 12);
+const MAX_URLS = num('MAX_URLS', 'max-urls', 12) || 12; // 0 URLs is no run
 const VERIFY_TOKEN = env.VERIFY_TOKEN || '';
-const WAIT_MS = Math.max(0, parseInt(env.WAIT_MS || '1200', 10) || 1200);
-const OVERFLOW_TOL = Math.max(0, parseInt(env.OVERFLOW_TOL || '2', 10) || 2);
-const OVERLAP_TOL = Math.max(0, parseInt(env.OVERLAP_TOL || '4', 10) || 4);
+const WAIT_MS = num('WAIT_MS', 'wait-ms', 1200);
+const OVERFLOW_TOL = num('OVERFLOW_TOL', 'overflow-tolerance', 2);
+const OVERLAP_TOL = num('OVERLAP_TOL', 'overlap-tolerance', 4);
 const NAV_FILE = env.NAV_FILE || '';
 const VIEWPORTS_RAW = env.VIEWPORTS || 'desktop:1920x1080,laptop:1440x900,iphone:393x852,android:384x854';
 
@@ -189,38 +227,29 @@ const safe = (s, max = 80) =>
   String(s == null ? '' : s).replace(/[\r\n]+/g, ' ').replace(/[`|<>[\]*_~#]/g, '').slice(0, max);
 
 // ---- viewports ----
+// `[name:]W` or `[name:]WxH`. An entry that is neither is a config error, never a guessed 1280px viewport.
 function parseViewports(raw) {
-  return raw
-    .split(/[\s,]+/)
-    .filter(Boolean)
-    .map((tok) => {
-      let name = '';
-      let dims = tok;
-      if (tok.includes(':')) [name, dims] = tok.split(':');
-      const [w, h] = dims.split('x').map((n) => parseInt(n, 10));
-      const width = w || 1280;
-      const mobile = width <= 600;
-      return { name: name || `${width}w`, width, height: h || (mobile ? 800 : 1080), mobile };
-    });
+  const vps = [];
+  for (const tok of raw.split(/[\s,]+/).filter(Boolean)) {
+    const m = /^(?:([^:]*):)?([1-9]\d*)(?:x([1-9]\d*))?$/i.exec(tok);
+    if (!m) { configErrors.push(`viewports: "${tok}" is neither W nor WxH (a "name:" in front is optional)`); continue; }
+    const width = Number(m[2]);
+    const mobile = width <= 600;
+    vps.push({ name: m[1] || `${width}w`, width, height: Number(m[3]) || (mobile ? 800 : 1080), mobile });
+  }
+  if (!vps.length) configErrors.push('viewports: no usable entry, so no page can be rendered');
+  return vps;
 }
 const VIEWPORTS = parseViewports(VIEWPORTS_RAW);
 
-// ---- token scoping (mirror seo-aeo: token + LiteSpeed cookie go ONLY to the
-//      target host + its www/apex variants, never to a CDN/3rd-party subresource) ----
-const ALLOWED_HOSTS = new Set();
-for (const u of URLS) {
-  try {
-    const h = new URL(u).host;
-    const apex = h.replace(/^www\./, '');
-    [h, apex, 'www.' + apex].forEach((x) => ALLOWED_HOSTS.add(x));
-  } catch {
-    /* ignore */
-  }
-}
+// ---- token scoping: the target hosts + their www/apex variants, judged per redirect hop (./request-scope.mjs) ----
+const SCOPE = requestScope(URLS);
+let tokenRefused = false;
 
 // ---- nav inventory ----
 let navSpec = null;
 let navSkipReason = '';
+let navFault = ''; // the file is there and cannot be used: a failing nav row, where a missing file is a skip
 // Read the nav file whenever it exists — NOT only when `nav` is in `checks`.
 // It carries two independent things: the nav inventory (used by the nav check)
 // and `landmarks` (used by the render check). Gating the read on the nav check
@@ -231,9 +260,18 @@ let navSkipReason = '';
 // disarms a trap rather than changing any live verdict.
 if (NAV_FILE && fs.existsSync(NAV_FILE)) {
   try {
-    navSpec = JSON.parse(fs.readFileSync(NAV_FILE, 'utf8'));
+    const spec = JSON.parse(fs.readFileSync(NAV_FILE, 'utf8'));
+    if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw new Error('not a JSON object');
+    navSpec = spec;
+    // Landmarks alone are a file with no inventory in it: nav is skipped, as with no file. Half an inventory is a fault.
+    if (!('nav_selector' in spec) && !('items' in spec)) navSkipReason = 'the nav-file declares no nav selector and no items';
+    else if (typeof spec.nav_selector !== 'string' || !spec.nav_selector.trim()) navFault = 'the nav-file declares no nav selector';
+    if (CHECKS.has('render') && 'landmarks' in spec && !(Array.isArray(spec.landmarks) && spec.landmarks.length)) {
+      configNotes.push('nav-file: landmarks is not a list of selectors, so render measures the default header, main and footer');
+    }
   } catch (e) {
-    navSkipReason = `nav-file unparseable (${e.message})`;
+    navFault = `nav-file unparseable (${e.message})`;
+    if (CHECKS.has('render')) configNotes.push(`${navFault}: its landmarks are not read either, so render measures the default header, main and footer`);
   }
 } else {
   navSkipReason = NAV_FILE ? `nav-file not found at ${NAV_FILE}` : 'no nav-file configured';
@@ -267,7 +305,7 @@ const affByUrl = [];
 const affFaults = [];
 const affStats = { controls: 0, clicked: 0, cursors: 0 };
 
-const browser = await chromium.launch({ args: ['--no-sandbox'] });
+let browser; // launched below, once there is something to render
 
 async function newContext(vp, extra = {}) {
   const ctx = await browser.newContext({
@@ -278,30 +316,42 @@ async function newContext(vp, extra = {}) {
     userAgent: vp.mobile ? MOBILE_UA : DESKTOP_UA,
     ...extra,
   });
-  if (VERIFY_TOKEN) {
-    await ctx.route('**', async (route) => {
-      let host = '';
-      try {
-        host = new URL(route.request().url()).host;
-      } catch {
-        /* none */
-      }
-      if (ALLOWED_HOSTS.has(host)) {
-        const h = { ...route.request().headers() };
-        h['x-verify-source'] = VERIFY_TOKEN;
-        h.cookie = h.cookie ? `${h.cookie}; _lscache_vary=1` : '_lscache_vary=1';
-        return route.continue({ headers: h });
-      }
-      return route.continue();
-    });
+  // LiteSpeed Guest Mode reloads a page whose visitor lacks this cookie, mid-run (a11y-audit's audit.sh sets
+  // it for the same reason). It is about the server, not the token, so it is set on every run.
+  if (SCOPE.origins.length) {
+    await ctx.addCookies(SCOPE.origins.map((url) => ({ name: '_lscache_vary', value: '1', url })));
   }
   return ctx;
 }
 
+// The only way a page is opened, here and in motion.mjs: the token is in place before the first navigation.
+async function newPage(ctx) {
+  const page = await ctx.newPage();
+  if (VERIFY_TOKEN) {
+    await attachToken(ctx, page, {
+      token: VERIFY_TOKEN,
+      scope: SCOPE,
+      onRefused: () => { tokenRefused = true; },
+    });
+  }
+  return page;
+}
+
 async function gotoSettle(page, url) {
-  await page.goto(url, { waitUntil: 'load', timeout: 35000 });
-  await page.waitForLoadState('networkidle', { timeout: 8000 }).catch(() => {});
-  if (WAIT_MS) await page.waitForTimeout(WAIT_MS);
+  const settle = async () => {
+    await page.waitForLoadState('networkidle', { timeout: 8000 }).catch(() => {});
+    if (WAIT_MS) await page.waitForTimeout(WAIT_MS);
+  };
+  const res = await page.goto(url, { waitUntil: 'load', timeout: 35000 });
+  await settle();
+  if (!res || res.status() < 400) return;
+  // An error page wears the site's own header and footer, so it passes every layout check: the status decides.
+  // The status of the document now on screen, that is: a bot challenge answers 403, sets its cookie and loads
+  // the page again. The read fails while that load is under way, hence the second one.
+  const shown = () => page.evaluate(() => performance.getEntriesByType('navigation')[0].responseStatus);
+  const status = await shown().catch(async () => { await settle(); return shown().catch(() => 0); }) || res.status();
+  if (status >= 400) throw new Error(`HTTP ${status} — an error page, not the page to check`);
+  await settle();
 }
 
 // In-page measurement: overflow + landmark geometry. Pure DOM, returns plain data.
@@ -365,6 +415,32 @@ const MEASURE = (args) => {
     }
     return null;
   };
+  // Does anything of a 0-height landmark show? A fixed navbar or a row of floats takes no space in its parent, so
+  // the landmark's own box is 0px high on a page that looks right. What shows: a box over 1px each way (sr-only
+  // text is 1px), not hidden, transparent or off-canvas, and not cut away by a clipping ancestor of 1px or less.
+  const showsContent = (land) => {
+    const clips = (n, st) => {
+      const r = n.getBoundingClientRect();
+      return (st.overflowX !== 'visible' && r.width <= 1) || (st.overflowY !== 'visible' && r.height <= 1);
+    };
+    const shows = (n) => {
+      const r = n.getBoundingClientRect();
+      if (r.width <= 1 || r.height <= 1 || r.right <= 0 || r.left >= vw || r.bottom + scrollY <= 0) return false;
+      if (!n.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+      const cs = getComputedStyle(n);
+      if (/inset\(\s*50%/.test(cs.clipPath) || /rect\(\s*0(px)?[\s,]+0/.test(cs.clip)) return false;
+      if (cs.position === 'fixed' && (r.top >= innerHeight || r.bottom <= 0)) return false;
+      for (let p = n, st = cs; p !== land && st.position !== 'fixed';) {
+        p = p.assignedSlot || p.parentElement || p.getRootNode().host;
+        if (!p) break;
+        st = getComputedStyle(p);
+        if (clips(p, st)) return false; // the landmark itself included
+      }
+      return true;
+    };
+    const any = (n) => [...n.children, ...(n.shadowRoot ? n.shadowRoot.children : [])].some((c) => shows(c) || any(c));
+    return any(land);
+  };
   // Containers whose descendants are chrome or content, never page structure —
   // if the "landmark" sits inside one of these, the selector resolved wrong.
   const WRAP_SEL =
@@ -411,6 +487,7 @@ const MEASURE = (args) => {
       wrap: wrapEl && wrapEl !== hid ? ident(wrapEl) : '',
       alt,
       h: Math.round(r.height),
+      shows: r.height < 0.5 && showsContent(el),
       w: Math.round(r.width),
       top: Math.round(r.top),
       left: Math.round(r.left),
@@ -511,8 +588,33 @@ function noteAmbiguity(url, vp, l) {
   if (!ambiguous.has(key)) ambiguous.set(key, { l, url, vp });
 }
 
+// A report over SUMMARY_CAP is cut for the step summary alone (fitReport, ./ux-report.mjs): GitHub drops
+// a summary over 1 MiB. A fault in that cut costs the run its summary, never its exit code, and is one
+// plain log line after the report, not an annotation (GitHub keeps 10 per level, the findings').
+function publish(annotations = []) {
+  let summary = out.join('\n') + '\n';
+  let cutFault = '';
+  if (summaryFile && Buffer.byteLength(summary) > SUMMARY_CAP) {
+    try { summary = fitReport(out, runUrl); } catch (e) {
+      cutFault = `verify-homepage: the report is over the step summary's limit and could not be cut, so the summary does not carry it; the job log above holds every row (${safe(String((e && e.message) || e), 160)})`;
+    }
+  }
+  if (summaryFile && !cutFault) {
+    try {
+      fs.appendFileSync(summaryFile, summary);
+    } catch {
+      // Summary sink unwritable — nothing to do here: the job-log mirror below is
+      // unconditional, so the report still reaches stdout, once.
+    }
+  }
+  say(out.join('\n'));
+  if (cutFault) say(cutFault);
+  for (const l of annotations) say(l);
+}
+
 // ---- run ----
 const targets = URLS.slice(0, MAX_URLS);
+if (URLS.length > targets.length) configNotes.push(`max-urls: ${targets.length} of ${URLS.length} URLs are checked, the first ones listed`);
 if (!targets.length) {
   sayErr('verify-homepage render-check: no URLs provided');
   process.exit(2);
@@ -521,8 +623,20 @@ if (!targets.length) {
 note('## verify-homepage · structure + cross-viewport render');
 note('');
 note(`Viewports: ${VIEWPORTS.map((v) => `${v.name} ${v.width}×${v.height}`).join(' · ')}`);
-if (CHECKS.has('nav')) note(navSpec ? `Nav inventory: \`${safe(NAV_FILE, 120)}\`` : `Nav inventory: _skipped — ${safe(navSkipReason, 120)}_`);
+if (CHECKS.has('nav')) note(navFault ? `Nav inventory: _unusable — ${safe(navFault, 120)}_` : navSkipReason ? `Nav inventory: _skipped — ${safe(navSkipReason, 120)}_` : `Nav inventory: \`${safe(NAV_FILE, 120)}\``);
 note('');
+for (const n of configNotes) note(`⚠️ ${safe(n, 240)}`);
+if (configNotes.length) note('');
+
+const noteConfigErrors = () => {
+  for (const e of configErrors) note(`${FAIL ? '❌ **config error**' : '⚠️ **config error (report-only)**'} — ${safe(e, 240)}`);
+};
+if (!VIEWPORTS.length || !CHECKS.size) {
+  noteConfigErrors();
+  publish();
+  process.exit(FAIL ? 1 : 0);
+}
+browser = await chromium.launch({ args: ['--no-sandbox'] });
 
 for (const url of targets) {
   note(`### ${safe(url, 120)}`);
@@ -530,10 +644,14 @@ for (const url of targets) {
 
   // ---- NAV inventory (once per URL, at the first/desktop viewport; the menu
   //      source is in the DOM regardless of which breakpoint hides it) ----
-  if (CHECKS.has('nav') && navSpec && navSpec.nav_selector) {
+  if (CHECKS.has('nav') && navFault) {
+    rows.push({ url, viewport: 'nav', kind: 'nav', fail: true, detail: navFault });
+    overallFail = true;
+    note(`- **nav inventory** ❌ — ${safe(navFault, 160)}`);
+  } else if (CHECKS.has('nav') && !navSkipReason) {
     const vp = VIEWPORTS[0];
     const ctx = await newContext(vp);
-    const page = await ctx.newPage();
+    const page = await newPage(ctx);
     let navFail = false;
     const lines = [];
     try {
@@ -605,7 +723,7 @@ for (const url of targets) {
       const problems = [];
       if (CHECKS.has('render') || CHECKS.has('affordance') || PAGE_FAMILIES.length) {
         const ctx = await newContext(vp);
-        const page = await ctx.newPage();
+        const page = await newPage(ctx);
         try {
           await gotoSettle(page, url);
           if (CHECKS.has('render')) {
@@ -620,7 +738,7 @@ for (const url of targets) {
             noteAmbiguity(url, vp.name, l);
             if (!l.present) {
               problems.push(`missing landmark ${safe(l.sel, 28)}`);
-            } else if (l.display !== 'none' && l.display !== 'contents' && l.h <= 0) {
+            } else if (l.display !== 'none' && l.display !== 'contents' && l.h <= 0 && !l.shows) {
               // display:contents generates no box (height 0) but its children
               // render — not a collapse. (overlapFailures already skips it: its
               // 0×0 rect fails the h>0/w>0 in-flow filter.)
@@ -649,7 +767,7 @@ for (const url of targets) {
           }
         } catch (e) {
           if (CHECKS.has('render')) problems.push(`load error: ${safe(e.message, 80)}`);
-          else if (CHECKS.has('affordance')) affFaults.push(`${vp.name}: page did not load — ${safe(e.message, 80)}`);
+          if (CHECKS.has('affordance')) affFaults.push(`${vp.name}: page did not load — ${safe(e.message, 80)}`);
           for (const f of PAGE_FAMILIES) f.faults.push(`${vp.name}: page did not load — ${safe(e.message, 80)}`);
         } finally {
           await ctx.close();
@@ -658,7 +776,7 @@ for (const url of targets) {
       // The families with their own browser contexts (reduced motion, layout shift).
       for (const f of OWN_FAMILIES) {
         try {
-          addFam(f, vp, await f.run({ newContext, gotoSettle, url, vp, opts: { clsBudget: CLS_BUDGET } }));
+          addFam(f, vp, await f.run({ newContext, newPage, gotoSettle, url, vp, opts: { clsBudget: CLS_BUDGET } }));
         } catch (e) {
           f.faults.push(`${vp.name}: ${safe(e.message, 80)}`);
         }
@@ -701,6 +819,11 @@ for (const url of targets) {
 
 await browser.close();
 
+if (tokenRefused) {
+  note('⚠️ Chromium refused the verify token as a header value, so some requests went without it (a line break in the secret?).');
+  note('');
+}
+
 // ---- landmark-resolution advisory (report-only, printed on PASS too) ----
 if (ambiguous.size) {
   const seen = [...ambiguous.values()];
@@ -738,12 +861,19 @@ const failed = rows.filter((r) => r.fail);
 note('---');
 note('');
 if (STRUCTURE) {
-  if (failed.length === 0) {
-    note(`✅ **PASS** — ${rows.length} checks across ${targets.length} page(s), ${VIEWPORTS.length} viewport(s).`);
+  if (!rows.length) {
+    // Only `nav` can get here, its nav-file missing. That skip is documented beside other checks; alone, the
+    // run looked at nothing, and that is not a PASS.
+    const alone = CHECKS.size === 1;
+    if (alone) configErrors.push(`nothing was graded: nav is the only check and it was skipped (${navSkipReason})`);
+    else note(`⚠️ **structure not graded** — nav was skipped (${safe(navSkipReason, 160)}).`);
+  } else if (failed.length === 0) {
+    note(configErrors.length ? `${rows.length} checks held across ${targets.length} page(s), ${VIEWPORTS.length} viewport(s), but not all that was asked for ran:` : `✅ **PASS** — ${rows.length} checks across ${targets.length} page(s), ${VIEWPORTS.length} viewport(s).`);
   } else {
     note(`${FAIL ? '❌ **FAIL**' : '⚠️ **WARN (report-only)**'} — ${failed.length}/${rows.length} checks broke.`);
   }
 }
+noteConfigErrors();
 
 // ---- affordance verdict + annotations ----
 // Its own verdict line and its own exit switch: it never moves the render/nav result above. A fault
@@ -793,27 +923,7 @@ for (const f of FAMILIES) {
 }
 const annotations = annotationLines(annotationItems);
 
-// A report over SUMMARY_CAP is cut for the step summary alone (fitReport, ./ux-report.mjs): GitHub drops
-// a summary over 1 MiB. A fault in that cut costs the run its summary, never its exit code, and is one
-// plain log line after the report, not an annotation (GitHub keeps 10 per level, the findings').
-let summary = out.join('\n') + '\n';
-let cutFault = '';
-if (summaryFile && Buffer.byteLength(summary) > SUMMARY_CAP) {
-  try { summary = fitReport(out, runUrl); } catch (e) {
-    cutFault = `verify-homepage: the report is over the step summary's limit and could not be cut, so the summary does not carry it; the job log above holds every row (${safe(String((e && e.message) || e), 160)})`;
-  }
-}
-if (summaryFile && !cutFault) {
-  try {
-    fs.appendFileSync(summaryFile, summary);
-  } catch {
-    // Summary sink unwritable — nothing to do here: the job-log mirror below is
-    // unconditional, so the report still reaches stdout, once.
-  }
-}
-say(out.join('\n'));
-if (cutFault) say(cutFault);
-for (const l of annotations) say(l);
+publish(annotations);
 
-if ((STRUCTURE && failed.length && FAIL) || affBlocks || famBlocks) process.exit(1);
+if ((FAIL && (failed.length || configErrors.length)) || affBlocks || famBlocks) process.exit(1);
 process.exit(0);

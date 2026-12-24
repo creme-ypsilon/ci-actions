@@ -14,6 +14,9 @@ How it matches
   and compared against the digests in `.identifier-denylist.sha256` (committed) and the
   plaintext terms in `.identifier-denylist.local` (gitignored, hashed at load). A shingle never
   spans a line break. A term of three or more words cannot match and is refused.
+  A tracked or staged file's own path is scanned as a line of its own, whatever the file holds, and a
+  symlink's target is its content: both are published. UTF-16 and UTF-32 text is decoded; other files
+  holding a NUL byte are binary, and only their names are read.
 
   `--hash TERM...` prints the digest line for each term, so the committed file is edited
   without the term ever being written into the repository.
@@ -32,7 +35,8 @@ Known debt
 Modes (exactly one; default is the whole tracked tree)
   (none)              every file `git ls-files` lists
   --staged            the staged blobs (pre-commit hook)
-  --commit-msg FILE   a commit message, `#` lines and anything below the scissors line dropped
+  --commit-msg FILE   a commit message as git will keep it: comment lines, and what follows the
+                      scissors line, are dropped only where git drops them (commit_msg)
   --log RANGE         the messages of every commit in a `git log` RANGE (CI, pushed commits)
   PATH...             these files, which must exist
 
@@ -40,6 +44,7 @@ Exit codes: 0 clean · 1 identifier found (or stale baseline) · 2 the scan coul
 (no denylist, a malformed entry, an unknown flag, a path or blob that could not be read, a git
 failure, a crash). A scan that could not look is never a pass.
 """
+import codecs
 import hashlib
 import os
 import re
@@ -54,8 +59,10 @@ BASELINE = ".identifier-baseline"
 OWN_FILES = {DENYLIST, BASELINE}  # hex digests only; scanning them is noise
 WORD_RE = re.compile(r"[^\W_]+")
 HEX64 = re.compile(r"[0-9a-f]{64}\Z")
-SCISSORS = re.compile(r"^# -+ >8 -+$")
 SNIFF = 8192
+NAME = " (its name)"  # the label a file's path is scanned under
+BOMS = ((codecs.BOM_UTF32_LE, "utf-32"), (codecs.BOM_UTF32_BE, "utf-32"),
+        (codecs.BOM_UTF16_LE, "utf-16"), (codecs.BOM_UTF16_BE, "utf-16"))
 
 
 class Fault(Exception):
@@ -117,7 +124,7 @@ def load_denylist(root):
 
 
 def fingerprint(path, line):
-    return hashlib.sha256(path.encode("utf-8") + b"\0" + line.rstrip("\r\n").encode("utf-8")).hexdigest()
+    return hashlib.sha256(path.encode("utf-8", "surrogateescape") + b"\0" + line.rstrip("\r\n").encode("utf-8")).hexdigest()
 
 
 def load_baseline(root):
@@ -144,8 +151,21 @@ def git(root, *args, text=False):
     return r.stdout.decode("utf-8", "replace") if text else r.stdout
 
 
-def decode(data, label):
-    if b"\0" in data[:SNIFF]:
+def config(root, key):
+    r = subprocess.run(["git", "-C", root, "config", "--get", key], capture_output=True)
+    return r.stdout.decode("utf-8", "replace").strip()
+
+
+def decode(data):
+    for bom, encoding in BOMS:
+        if data.startswith(bom):
+            return data.decode(encoding, "replace")
+    head = data[:SNIFF]
+    if b"\0" in head:
+        # UTF-16 with no BOM: in mostly Latin text one byte of every pair is NUL and the other never is
+        for high, low, encoding in ((head[1::2], head[::2], "utf-16-le"), (head[::2], head[1::2], "utf-16-be")):
+            if high.count(0) > 0.8 * len(high) and low.count(0) == 0:
+                return data.decode(encoding, "replace")
         return None  # binary: nothing a reader would see as a name
     try:
         return data.decode("utf-8")
@@ -159,10 +179,12 @@ def tracked(root):
             continue
         p = p.decode("utf-8", "surrogateescape")
         full = os.path.join(root, p)
-        if os.path.islink(full) or p in OWN_FILES:
-            continue
-        if not os.path.exists(full):
+        if p in OWN_FILES or not os.path.lexists(full):
             continue  # deleted in the working tree, not yet staged: nothing to publish from here
+        yield p + NAME, p.encode("utf-8", "surrogateescape")
+        if os.path.islink(full):
+            yield p, os.fsencode(os.readlink(full))
+            continue
         try:
             with open(full, "rb") as fh:
                 yield p, fh.read()
@@ -181,12 +203,23 @@ def staged(root):
         if len(fields) < 5:
             raise Fault(f"unexpected git diff --raw record: {meta!r}")
         mode, oid = fields[1], fields[3]
-        if mode not in ("100644", "100755") or p in OWN_FILES:
-            continue  # symlink or submodule: no file content is published
-        yield p, git(root, "cat-file", "blob", oid)
+        if p in OWN_FILES:
+            continue
+        yield p + NAME, p.encode("utf-8", "surrogateescape")
+        if mode != "160000":  # a submodule has no content here; a symlink's blob is its target
+            yield p, git(root, "cat-file", "blob", oid)
 
 
-def commit_msg(path):
+def commit_msg(root, path):
+    # `git commit -m` and `-F` keep `#` lines and whatever follows a scissors line. git drops them when it
+    # opened an editor (or commit.cleanup says strip), and tells its hooks that it opened none by
+    # GIT_EDITOR=: (githooks(5)). Dropped here on any other ground, a name was committed unscanned.
+    edited = os.environ.get("GIT_EDITOR") != ":"
+    cleanup = config(root, "commit.cleanup") or "default"
+    mark = config(root, "core.commentString") or config(root, "core.commentChar") or "#"
+    mark = "#" if mark == "auto" else mark
+    comments = cleanup == "strip" or (cleanup == "default" and edited)
+    scissors = re.compile(rf"{re.escape(mark)} -+ >8 -+$")
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
             text = fh.read()
@@ -194,9 +227,9 @@ def commit_msg(path):
         raise Fault(f"{path}: could not be read ({e.strerror})")
     kept = []
     for line in text.splitlines():
-        if SCISSORS.match(line):
+        if edited and scissors.match(line):
             break
-        kept.append("" if line.startswith("#") else line)
+        kept.append("" if comments and line.startswith(mark) else line)
     yield "commit message", "\n".join(kept).encode("utf-8")
 
 
@@ -220,11 +253,11 @@ def explicit(paths):
 def scan(sources, hashes, baseline):
     hits, used, files, skipped = [], set(), 0, 0
     for label, data in sources:
-        text = decode(data, label)
+        text = decode(data)
         if text is None:
             skipped += 1
             continue
-        files += 1
+        files += not label.endswith(NAME)
         for n, line in enumerate(text.splitlines(), 1):
             matched = sorted({d for d in map(digest, shingles(line)) if d in hashes})
             if not matched:
@@ -271,7 +304,7 @@ def main(argv):
     if mode == "--staged":
         sources = staged(root)
     elif mode == "--commit-msg":
-        sources = commit_msg(rest[0])
+        sources = commit_msg(root, rest[0])
     elif mode == "--log":
         sources = log(root, rest[0])
     elif rest:
@@ -302,7 +335,7 @@ def main(argv):
         ids = ",".join(d[:12] for d in matched)
         msg = f"{label}:{n}: client identifier (denylist entry {ids}). This repository is public: name no client, client domain, host or team member here."
         if gha and not label.startswith(("commit", "commit message")):
-            print(f"::error file={label},line={n}::{msg}")
+            print(f"::error file={label.removesuffix(NAME)},line={n}::{msg}")
         else:
             print(("::error::" if gha else "ERROR ") + msg)
 

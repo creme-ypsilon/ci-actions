@@ -1,5 +1,6 @@
 // verify-homepage — the in-page helpers shared by the opt-in UX check families (focus, forms, target,
-// motion, consent; v1.27.0). `affordance` (v1.26.0) carries its own copy and is left untouched.
+// motion, consent; v1.27.0). `affordance` (v1.26.0) carries its own copy of the text and selector helpers (its
+// selectors leave out [name=…]) and runs its banner dismissal through this one.
 //
 // Playwright serialises a page function with .toString(), so it may close over nothing from the module
 // it was written in. A family therefore writes its in-page half as `(H, args) => …` and runs it through
@@ -9,6 +10,12 @@
 
 export const HELPERS = () => {
   const norm = (s) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+  // Words are matched on `strip`ped text: lower case, no accents, so «Απόρριψη» and «ΑΠΟΡΡΙΨΗ» read alike. The
+  // consent-banner words live here because two checks need them: `consent` judges the banner, `affordance`
+  // dismisses it, and its own copy once skipped the accents and left every Greek banner in place.
+  const strip = (s) => norm(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const REJECT = /(?<![\p{L}\p{N}])(reject|decline|deny|refuse|necessary only|essential only|only necessary|only essential|necessary cookies only|do not accept|don't accept|dont accept|απορρι\p{L}*|μονο απαραιτητ\p{L}*)(?![\p{L}\p{N}])/u;
+  const COOKIEISH = /cookie|consent|privacy|gdpr|ccpa|tracking|analytics|ιδιωτικ|απορρητ|συναινεσ/;
   const SKIP_TAG = /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|OPTION|SELECT|TEXTAREA)$/;
   const rendered = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
   // The visually-hidden idioms (sr-only): a 1px clipped box, clip: rect(0,0,0,0), clip-path: inset(50%).
@@ -21,13 +28,13 @@ export const HELPERS = () => {
     );
   };
 
-  // A short, valid selector. Tokens are restricted to [A-Za-z0-9_-] so the result carries no markup-hostile
+  // A short, valid selector, unique within the element's own tree (the document, or its shadow root). Tokens are restricted to [A-Za-z0-9_-] so the result carries no markup-hostile
   // character and can sit in a code span or a workflow command. A form control also gets [name=…].
   const tok = (s) => (/^[A-Za-z_][\w-]*$/.test(s) ? s : '');
   const one = (n) => {
     const tag = n.tagName.toLowerCase();
     const id = tok(n.id);
-    if (id && document.querySelectorAll('#' + id).length === 1) return { s: `${tag}#${id}`, anchor: true };
+    if (id && n.getRootNode().querySelectorAll('#' + id).length === 1) return { s: `${tag}#${id}`, anchor: true };
     const cls = [...n.classList].filter((c) => tok(c)).slice(0, 2).map((c) => '.' + c).join('');
     let s = tag + cls;
     const nm = /^(input|select|textarea|button)$/.test(tag) ? tok(n.getAttribute('name') || '') : '';
@@ -48,7 +55,7 @@ export const HELPERS = () => {
       parts.unshift(s);
       if (anchor || n === document.body) break;
       try {
-        if (document.querySelectorAll(parts.join(' > ')).length === 1) break;
+        if (el.getRootNode().querySelectorAll(parts.join(' > ')).length === 1) break;
       } catch { /* keep climbing */ }
     }
     return parts.join(' > ');
@@ -81,7 +88,7 @@ export const HELPERS = () => {
   const textOf = (root, visible) =>
     norm(textNodes(root).filter((n) => nodeOk(n, root, visible)).map((n) => n.nodeValue).join(' '));
 
-  return { norm, rendered, clipped, tok, selectorOf, textOf };
+  return { norm, strip, REJECT, COOKIEISH, rendered, clipped, tok, selectorOf, textOf };
 };
 
 // Run `fn(H, args)` in the page. `fn` may be async. `args` must be JSON-serialisable.

@@ -17,6 +17,8 @@ on:
   push:
     branches: [main]
     paths: ['agent-benchmark/**', '.github/workflows/agent-benchmark-selftest.yml']
+  pull_request:
+    paths: ['agent-benchmark/**', '.github/workflows/agent-benchmark-selftest.yml']
   workflow_dispatch:
     inputs:
       url:
@@ -41,6 +43,7 @@ jobs:
   live-smoke:
     runs-on: ubuntu-latest
     needs: offline-selftest
+    if: github.event_name != 'pull_request'   # its target is a secret, which a fork's run has not
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7

@@ -96,6 +96,32 @@ A normal release = **one tag move**, not a commit in any caller repo. As of
 from prose: `git tag --points-at v1` (the entries below are in release order,
 newest first — an entry whose tag is not yet cut says so).
 
+**v1.34.0** *(tag not yet cut)* — every action reviewed: for security, for a pass that had checked nothing, and for a wrong verdict. No input is removed or renamed; one is new (`verify-signature`'s optional `deployed-sha`). Each action's README has the detail (the four without one: their sections below). What an enforcing caller may newly fail on is listed last.
+
+- **The verify token stays on the site.** `verify-homepage` set the header once per request and Chromium replayed it on every later redirect hop, so a first-party page, image, iframe or `fetch()` that redirected to another host handed it over; every hop is now judged by its own URL. `linkcheck` and the sitemap reader took an IPv6 address with a zone id (`[::ffff:203.0.113.9%25.shop.example]`) for a subdomain of the site, and curl connects to the address. No action sends the token over plain `http:` to a site its caller spells `https:`.
+- **`security-baseline`** grades `.astro` (frontmatter and scripts), `.mts` and `.cts` files, which semgrep skips. Four new T1 WARN ids: request data followed through variables into a query's text (`wp-sql-from-request`), a command or code (`wp-code-exec`) or the host of a server-side call (`wp-ssrf`), and TLS verification switched off (`wp-tls-verify-off`). `wp-sql-unprepared` reads concatenated text and a call with a second argument, and leaves alone a table name, an integer and an escaped value: 123 findings on the callers' PHP became 24. `gha-unpinned-action` sees a quoted `uses:`; `turnstile-test-key` knows Cloudflare's published test keys; a line saying `trufflehog:ignore` is `secret-suppressed`; a `MAL-` advisory is `sca-critical`; `semgrep-severity: WARNING` keeps the ERROR rules. A scanner the run will not call is not installed. A check id with more than 12 findings lists 12 (13 until now).
+- **`seo-aeo`, `form-protection`, `contract-check`** share one reading of inputs, redirects and sitemaps: a sitemap index's `&amp;`, CDATA and gzip are read, a child that fails is named, each URL is fetched once, a body stops at 50 MiB. `seo-aeo` reads robots.txt as RFC 9309 has it and matches Greek paths decoded and without accents. `form-protection` probes the endpoint where the page's redirects land. `contract-check` runs every contract on a URL, on one fetch.
+- **`a11y-audit`** reads its sitemap with `linkcheck`'s reader (indexes, gzip, redirects), names a page that answered 400 or more instead of auditing the error page, and a page's markup can no longer issue workflow commands. Its lock overrides css-what, parse5 and globby past their open advisories; six domutils advisories with no usable fix are ignored until 2027-03-20 in `osv-scanner.toml`.
+- **`verify-homepage`** fails a page that answers 400 or more, walks the Tab order through iframes and open shadow roots, and does not call a `position: fixed` or floated landmark collapsed.
+- **`deps-currency`** reads the repository root's workflows under any `working-directory`, knows every way a workflow consumes a secret, finds its tracking issue behind more than 30 near-matches, and holds that issue when it could not read the workflows. osv-scanner runs without the GitHub token.
+- **`test-suite`** calls a manifest that does not parse a fault, not "no tests", and an `isolate-files` command that runs PHPUnit twice one too.
+- **`urls:` takes a `# note`**, to the end of its line, in every action that has the input, and the caller's own `urls` come before the sitemap's under `max-urls`.
+- **`linkcheck`** reads a page's links as a browser does: any quoting, `&amp;` decoded, comments skipped, `<base href>` honoured. A sitemap that could not be read is asked for once more and then leaves the run without a verdict (exit 2, the issue untouched); its pages used to be dropped with a WARN, the rest found clean and the issue closed. An external host that gave no answer to three links in a row is not asked again: 140 links to one dead partner site filled a 30-minute job. A redirect loop ends where it closes and is a `[redirect-loop]` row: one such link took 9 minutes. `crawl-floor-fraction: '0'` starts the size history over. The report's artifact goes through `actions/upload-artifact@v7`.
+- **`pull-tier`** compares a hash of the pull inputs with the one the cached content was made by. A push whose run died after changing an input, and a file moved out of `paths`, used to leave stale content in place.
+- **`latin-urls`** lets an asset with an ASCII name such as `logo@2x.png` through, and no longer passes an empty `dist/` or a symlinked directory it had not graded.
+- **`verify-signature`** takes the commit production serves (`deployed-sha`, optional) and refuses a tip that does not contain it: a force-push refused once used to deploy on the next run.
+
+**Caller-visible.** A report-mode caller sees these as text. An enforcing one may newly fail:
+
+- *any action*: a `fail-on-*` spelled `True` or `TRUE` enforces, where it read as false in silence; any other spelling is named in the report.
+- *`security-baseline`*: nothing new blocks by default. A caller that promoted one of the ten ids whose rules read more now gets that as CRITICAL: `wp-sql-unprepared`, `wp-file-include`, `ts-dangerous-html`, `ts-eval`, `ts-child-process`, `ts-open-redirect`, `ts-secret-in-log`, `turnstile-test-key`, `gha-unpinned-action`, `gha-script-injection`.
+- *`verify-homepage`*: a page of 400 or more; an unknown name in `checks`, a bad `viewports` entry, a `nav-file` that does not parse or has `items` without `nav_selector`, and `nav` alone with no `nav-file`; a tolerance of 0; focus findings after an iframe or in a shadow root.
+- *`a11y-audit`*: a page of 400 or more, and a `sitemap-url` that gives no page.
+- *`seo-aeo`, `form-protection`, `contract-check`*: a redirect loop; a sitemap that is missing, empty or no sitemap; a mistake in a contract manifest or a `form-endpoints` entry; `price>0` on a zero price without `money`; a form endpoint that accepts the probe after a redirect; a second contract on a URL.
+- *`test-suite`*: the two faults above. *`deps-currency`*: a `MAL-` advisory under `severity-floor: CRITICAL` with `fail-on-vuln`; its issue may open for a workflow it did not read before.
+- *`linkcheck`*: FATAL rows for dead links it never saw (single-quoted or unquoted, with a space, on an underscore or Greek host) and `[bad-url]` for one no client can open; exit 2 for a sitemap nobody could read, an unusable `workers` or an unreadable `allow-file`; `host: www.X` counts X as its own. *`latin-urls`*: an empty `dist/` (exit 2), a bad name behind a symlink (exit 1).
+- *`pull-tier`* fails nobody: each cache pulls once more, its marker being older than the hash. *`verify-signature`*: nothing until `deployed-sha` is passed.
+
 **v1.33.0** *(anchor `5f9027c`; `v1` moved onto it 2026-12-15)* — `linkcheck`: the report lists the FATAL rows and only counts the external WARN and REVIEW ones; a URL with no response is retried as another client before it is a `conn-fail`. No new input. A caller's weekly issue carried its 6 real FATAL rows among ~17 `conn-fail` WARN rows and ~13 REVIEW rows (airlines, CDNs, an EU portal answering 202 behind a WAF): bot-blocked from a datacenter IP, the same rows every week, and burying the six. **Report.** FATAL now prints first, in full. An external WARN or REVIEW is one line each — `WARN: 17 external URL(s) not OK after retries (15 conn-fail, 2 HTTP 500); not failing the run. …` and `REVIEW: 13 external URL(s) behind a WAF …` — and its rows go to the run log (stderr) and to `linkcheck-warn.txt` / `linkcheck-review.txt`, uploaded as the `linkcheck-review` artifact (which now carries both files). A REVIEW on the caller's OWN host is still listed by name: a WAF answering for our own page is a fault in the bypass, not an airline's bot filter. The `=== link check` header still carries all three counts. **Retry.** `status()` already tried HEAD, GET, then both again; a URL with still no answer now gets one last GET as another client (Firefox UA, HTTP/1.1, browser `Accept` headers) after 2 s, so a transient reset or a profile-specific drop stops being a WARN (or, on our own host, a false FATAL). A real answer is never retried: an external 404 or 410 is FATAL as before, and verdicts and exit codes are unchanged. Touches `linkcheck.py` (`_hop`/`_follow` take `alt`, `status()`, the report in `main()`), the upload step and the stale-file `rm` in `action.yml`, and `selftest.py` (`retry_checks`: real sockets, a server that drops the first profile and answers the second, one that never answers, one that 404s; `noise_checks`: a report shaped like the caller's issue; the cap tests' flood rows are now our-own-host REVIEW rows, since the external ones no longer reach the report; 3 targeted mutants each fail 4–7 checks). **Caller-visible:** the issue body and step summary no longer list external WARN/REVIEW rows (counts and a pointer instead); the `linkcheck-review` artifact also holds `linkcheck-warn.txt`; fewer WARNs from flaky externals.
 
 **v1.32.8** *(anchor `63fc363`; `v1` moved onto it 2026-12-03)* — no client is named in this public repo any more: every caller name, client domain, host and person in the docs, comments, selftests and fixtures became a neutral placeholder (`shop-site`, `agency-site`, `store-site`, `author-site`, `portal-wp`, `*.example` hosts), and `.identifier-baseline` is empty, so the `identifiers` lint job blocks any identifier at all. The live self-tests (`agent-benchmark`, `contract-check`, `form-protection`, `seo-aeo`, `verify-homepage`, `linkcheck`) read their targets from repository secrets (`SELFTEST_SHOP_HOST`, `SELFTEST_FORM_HOST`, `SELFTEST_FORM_ENDPOINTS`, `SELFTEST_LINK_HOST`), masked in the public run logs, and fail on a step of their own while one is unset. `form-protection` names a form in its report by any `data-form` / `data-<prefix>-form` attribute, where it read one site's attribute by name. **Caller-visible:** a form carrying such an attribute is named by it in the report, as before for that one site.
@@ -1752,7 +1778,9 @@ commit exists. Install the hooks once per clone:
 Curl-based (not lychee — lychee 0.24.2 hard-panics on CF/Kinsta edges that
 close a connection without a TLS `close_notify`). Expands a Rank Math
 `sitemap_index.xml`, fetches every page, grades each page's own response
-as it would a link to it, and checks every `<a href>` and `<img src>` once.
+as it would a link to it, and checks every `<a href>` and `<img src>` once, read
+as a browser reads them (any quoting, `&amp;` decoded, comments skipped,
+`<base href>` honoured).
 A broken **internal** link/image, a sitemap page that itself 404s or 500s,
 or a clearly-dead **outbound** (404/410) fails the run; flaky externals
 (timeout / 5xx / bot-block) are reported but non-fatal. Optionally opens and
@@ -1787,13 +1815,13 @@ jobs:
 | Input | Required | Default | Notes |
 |---|---|---|---|
 | `sitemap-url` | yes | — | Rank Math `sitemap_index.xml` to expand. |
-| `host` | yes | — | Internal host; links here (+ subdomains) are fatal if broken. |
-| `verify-token` | no | `''` | `X-Verify-Source` WAF-bypass token, sent **only** to `host` (+ subdomains), re-scoped per redirect hop so it never rides a cross-host redirect. |
-| `allow-file` | no | `scripts/linkcheck-allow.txt` | Per-repo baselined-URL list, read from the caller checkout. |
-| `workers` | no | `10` | Concurrent curl workers. |
+| `host` | yes | — | Internal host; links here (+ subdomains) are fatal if broken. Upper case and a trailing dot make no difference. `www.example.com` also means `example.com`, but no other subdomain of it: give the bare domain to have those graded as your own. |
+| `verify-token` | no | `''` | `X-Verify-Source` WAF-bypass token, sent **only** to `host` (+ subdomains), re-scoped per redirect hop so it never rides a cross-host redirect, and over plain `http` only when `sitemap-url` is itself `http://`. |
+| `allow-file` | no | `scripts/linkcheck-allow.txt` | Per-repo baselined-URL list, read from the caller checkout. A path that is no file is an empty list; a file that cannot be read as UTF-8 is exit `2`. |
+| `workers` | no | `10` | Concurrent curl workers: a whole number of at least 1, or empty for the default. Anything else is exit `2`. |
 | `manage-issue` | no | `true` | Open/auto-close a GitHub issue on failure/clean (needs `issues: write`). |
-| `crawl-floor-fraction` | no | `0.5` | Fault the run when it crawled fewer than this × the median page count of previous good runs. `0` disables the floor. |
-| `crawl-floor-min-history` | no | `3` | Good runs needed before the floor arms. Below this, no run is judged. |
+| `crawl-floor-fraction` | no | `0.5` | Fault the run when it crawled fewer than this × the median page count of previous good runs. A number from 0 to 1; anything else counts as `0.5`. `0` disables the floor **and starts the history over** (below). |
+| `crawl-floor-min-history` | no | `3` | Good runs needed before the floor arms. Below this, no run is judged. At most 13, the runs the history keeps. |
 | `manage-baseline` | no | `true` | Persist the crawl-size history in the Actions cache. `false` = read a `.linkcheck-baseline.json` already in the workspace and skip the cache. |
 
 ### The crawl-size floor — a collapsed crawl is not a verdict
@@ -1831,21 +1859,28 @@ crawl's own verdict standing, each printing its own line in the report so
 caller is a floor that gets switched off.
 
 It measures **collapse, not decay** — the median moves with the site, so a
-site that genuinely shrinks re-baselines instead of alarming forever, and a
-genuinely small site is never flagged.
+site that shrinks over weeks re-baselines by itself, and a genuinely small
+site is never flagged. A site that **halves at once** looks exactly like a
+truncated crawl: every later run is `collapsed`, none is recorded, and the
+median never moves. Say that the shrink is real with one run at
+`crawl-floor-fraction: '0'`: it starts the history over from its own page
+count. Then take the input out again; the floor arms after three good runs.
 
 The history lives in the **Actions cache** (`linkcheck-baseline-v1-<host>-*`),
 so no caller edit and no repo write are needed. Cache eviction (7 days unused)
 disarms the floor on a weekly cron that skips a run; it re-arms after three
-good runs. Only a run with a real verdict on a non-collapsed page set extends
-the history — otherwise the guard would train itself to accept the collapse.
+good runs. Only a run with a real verdict on a complete, non-collapsed page set
+extends the history — otherwise the guard would train itself to accept the
+collapse.
 
 ### Per-repo baseline
 
 Keep a `scripts/linkcheck-allow.txt` in each caller repo (one URL per line,
 `#` comments). Any URL listed is treated as OK — use it only to silence
 genuinely-low-value legacy cruft, never to hide a real outage. It is read
-from **your** checkout, not from this action.
+from **your** checkout, not from this action. Copy a URL as the report prints
+it; a line in the spelling printed up to v1.33.0 (`&amp;` not decoded, the URL
+cut off at a `&#038;`) still counts.
 
 ### A dead sitemap page is a finding (v1.29.1)
 
@@ -1887,7 +1922,8 @@ A sitemap body can come from any host your index or a redirect names. `sitemap-u
 refuses one that declares a DOCTYPE (the only place an entity can be declared, so the
 billion-laughs class ends there, whatever libexpat the machine links), and one over the
 protocol's 50 MB, as fetched or as gunzipped (v1.16.1). A refused sitemap contributes no
-pages and says why in a `WARN: failed to fetch/parse <url>: refused: …` line. An HTML page
+pages, leaves the page set incomplete (below) and says why in a `WARN: failed to
+fetch/parse <url>: refused: …` line. An HTML page
 answering for a sitemap is named there as `<!DOCTYPE html>`. A lowercase `<!doctype html>`
 is not XML at all, so it fails as a syntax error, as it always did. A seed sitemap that is
 refused ends the run as `sitemap expansion produced no URLs`, with the WARN just above it.
@@ -1895,13 +1931,42 @@ refused ends the run as `sitemap expansion produced no URLs`, with the WARN just
 ### A sitemap that is not there is named, not parsed (v1.30.3)
 
 A sitemap index can go on listing a child the site no longer serves, and the site then
-answers with its 404 page. A final response that is not 2xx, or whose Content-Type is not
-XML, is never parsed: its WARN names it, and the index that listed it, as `WARN: <url>:
+answers with its 404 page. A final response that is not 2xx, or that holds no XML, is never
+parsed: its WARN names it, and the index that listed it, as `WARN: <url>:
 HTTP 404 text/html (listed in <index>)` (or `HTTP 200 text/html, not XML`, or `HTTP 301
 after 8 redirects`). `text/xml`, `application/xml`, `application/gzip`,
 `application/x-gzip`, `application/octet-stream`, `binary/octet-stream` and no Content-Type
-at all are parsed as before. A child named this way contributes no pages and the run goes
-on; fix it in the index, or on the site.
+at all are parsed as before; under any other type (a host that serves `.xml` as `text/plain`)
+a body whose first element is a sitemap's is too, whatever its namespace (v1.34.0). A body is
+gunzipped when it begins like gzip, whatever its URL ends in. A child that answers 404 or 410 is
+not there: it contributes no pages and the run goes on; fix it in the index, or on the site. Any
+other one is a sitemap nobody read:
+
+### A sitemap that could not be read is never a clean site
+
+One 502 on one child sitemap used to drop every page in it with a WARN: the rest was
+crawled, found clean, and the tracking issue was closed. A 5xx, a 429 or no answer is now
+asked for once more. A sitemap that is still unread after that, or that answered anything
+but a sitemap, a 404 or a 410, leaves the page set **incomplete**:
+
+- a crawl that found nothing broken is a `fault` (exit `2`), and the issue stays as it is;
+- one that found broken links is `broken`, as always;
+- either way the report names the unread sitemaps (the first ten) under
+  `PAGE SET INCOMPLETE`, and the run is not recorded as the site's size.
+
+### A dead external host is asked about three links, not all of them
+
+A link to a host that drops packets took 127 s to give up on, so some 140 links to one dead
+partner site filled a 30-minute job, and the run ended with no verdict at all. An external
+host now gets 10 s to accept a connection, and once three links in a row end with no answer
+at all it is not asked again in that run: its other links are `conn-fail` WARNs at once, and
+the run log says so in one line. Any answer starts the count over. Your own host is always
+asked, since its rows are FATAL.
+
+A redirect loop ends where it closes. It used to be walked ten redirects deep, five times over,
+and called `conn-fail`: a library catalogue that asks for a cookie and redirects back took 9
+minutes, for one link. It is asked once round by HEAD, by GET and as another client, and its
+row says `[redirect-loop]`: FATAL on your own host, a WARN elsewhere, as before.
 
 ### Token scoping & self-test
 
@@ -1909,7 +1974,14 @@ The WAF-bypass token is attached **only** to requests on `host` and its
 subdomains, and redirects are followed **manually** (re-evaluating the host at
 every hop) so the token is never carried to a cross-origin redirect target —
 `curl -L` would otherwise re-send a custom `-H` across hosts (it strips only
-`Cookie`/`Authorization`). `scripts/selftest.py` is an offline, network-free
+`Cookie`/`Authorization`). It goes over plain `http` only when `sitemap-url` is
+itself `http://`: a page that redirects down to `http`, or a `<loc>` still
+written with it, is fetched without the token. When the edge then answers 403,
+the page counts as alive, or as REVIEW if a WAF signed the answer, never as
+FATAL. A host with a `%` in it is nobody's: curl drops an IPv6 zone, so
+`https://[::1%25.example.com]/` opens `::1`. Reading the sitemap, `host:
+www.example.com` still stands for every host of `example.com`, as up to
+v1.33.0. `scripts/selftest.py` is an offline, network-free
 regression guard: it stands up two loopback servers on different hostnames and
 asserts the token never reaches the external host across a redirect chain
 (`python3 linkcheck/scripts/selftest.py`; also runs in CI on `linkcheck/**`).
@@ -1934,9 +2006,9 @@ a **verdict** apart from a **fault**:
 
 | exit | meaning | issue lifecycle |
 | --- | --- | --- |
-| `0` | crawled clean | close the tracking issue |
+| `0` | crawled clean, and every sitemap was read | close the tracking issue |
 | `1` | crawled, found broken links/images or a dead sitemap page | open / comment on it |
-| `2` | **could not crawl** — the tool faulted, `LINKCHECK_HOST` is unset, or the page set **collapsed** (v1.13.0) | do **neither** |
+| `2` | **no verdict** — the tool faulted, `host` is empty, `workers` or `allow-file` cannot be used, the page set **collapsed** (v1.13.0), or it is **incomplete** and nothing else is broken | do **neither** |
 
 Before v1.12.0 the issue steps keyed on `failure()`, which cannot see the
 difference: a crashed crawler filed a "Weekly link check: broken links found"
@@ -1946,6 +2018,25 @@ now publishes its own `rc` as a step output and the issue steps key on that, so 
 fault leaves the tracking issue untouched in **both** directions — it is not
 opened on a crash, and just as importantly not *closed*, because a run that never
 checked the links is not evidence that they are healthy.
+
+### What a caller sees change after v1.33.0
+
+- **New FATAL rows** for dead links that were never seen: an `href` or `src` in single quotes
+  or none, one with a space in it, one that ends in a no-break space character (`/x` was asked
+  for instead), one after a `>` inside the same tag, a host with an underscore or in Greek. A
+  URL no client can open (`https://[domain]/page`) is a FATAL `[bad-url]` row; a page that
+  linked to one used to crash the run.
+- **FATAL where it was a WARN:** a 5xx or no answer on your own host, when `host` is written
+  in upper case or with a trailing dot, or is `www.example.com` and the link goes to `example.com`.
+- **Fewer false ones:** `&amp;` and `&#038;` are decoded, `[1-3]` and `{a,b}` in a URL are no
+  longer expanded by curl, and links in comments are not links.
+- **More pages crawled:** a `.xml.gz` sitemap sent with `Content-Encoding: gzip` is read. Its
+  pages used to be left out with a WARN.
+- **No token over plain `http`** unless `sitemap-url` is `http://` too.
+- **Exit `2` where it was `0`:** a child sitemap that could not be read, with nothing else
+  broken. **Exit `2` where it was `1`** (an issue opened): an unusable `workers` or `allow-file`.
+- **Some external 404s become `conn-fail` WARNs:** those on a host that has just gone silent.
+- **`[redirect-loop]` where it said `[conn-fail]`**, with the same verdict.
 
 ## Adding the action to a new repo
 
@@ -2002,15 +2093,28 @@ incrementally and `actions/cache` had already restored the last pulled state.
 | `decide` says **pull** when | otherwise |
 | --- | --- |
 | the event is a content event (`repository_dispatch`, `schedule`, `workflow_dispatch` — `force-events`) | |
-| the push / PR changed a file matching `paths` (pull scripts, the transforms they import, the content schema, the lockfile, the workflow) | |
-| there is no marker, the marker is older than `max-age-days` (8), or the on-disk fingerprint of `count-paths` differs from the marker's (a partly evicted / clobbered cache) | **`pull=false`** — build from the cached content |
-| the base commit is unknown (first push, new branch, shallow clone), or the script faulted | |
+| the push / PR changed a file matching `paths` (pull scripts, the transforms they import, the content schema, the lockfile, the workflow), or moved one out of them | |
+| the files matching `paths` are not the ones the cached content was pulled with: an earlier push changed one and its run died before `record`, or a pull request takes back a change its last run had | |
+| there is no marker, the marker is older than `max-age-days` (8) or does not say which pull inputs made the content, or the on-disk fingerprint of `count-paths` differs from the marker's (a partly evicted / clobbered cache) | **`pull=false`** — build from the cached content |
+| the base commit is unknown or not in the checkout (first push, new branch, shallow clone, rewritten history), git cannot list the files, or the script faulted | |
+
+Check out with `fetch-depth: 0`: a base commit the checkout lacks is an unknown, and an unknown pulls.
 
 `mode: record` writes the marker after a successful pull — put it inside a path
-the caller caches (`content-cache/pull-marker.json` by default).
+the caller caches (`content-cache/pull-marker.json` by default). The marker holds one hash over
+the files matching `paths` as git has them (mode, content, path). It names the commit too, for
+whoever reads it, but nothing is decided by that: a pull request's merge commit is made anew for
+every run. On a `force-events` event `record` keeps the older marker's hash: that pull may have
+fetched only the changed items, so the next push still owes the full pull an input change asked for.
 
 The changed files are read with `git diff -z` (v1.24.2): without it git prints a
-non-ASCII path C-quoted, and a changed pull input with a Greek name matched no glob.
+non-ASCII path C-quoted, and a changed pull input with a Greek name matched no glob. And with
+`--no-renames`: a file moved out of a watched path is otherwise listed by its new path alone.
+
+**What a caller sees change after v1.33.0:** each cache pulls once more, since a marker written by
+v1.33.0 does not say which pull inputs made the content. After that a run pulls where it used to
+skip in two cases: a file was moved out of `paths`, or the cached content was pulled with other
+inputs (the third row). `reason` says why, none fails for it, and no input is new.
 
 ```yaml
       - name: Pull tier
@@ -2069,13 +2173,14 @@ and before the build, on the workflow's own branch events:
 ```
 
 Keep the list inline. Read from a variable, a secret or a tracked file, it is back within reach of
-the token this gate exists to stop.
+the token this gate exists to stop. To retire a key, **remove its line**. A `valid-before` does not
+retire it: git holds that date against the commit's own committer date, which whoever signs writes.
 
 | Exit | Meaning |
 |---|---|
 | 0 | an SSH signature that verifies against a listed key; the log names the signer |
-| 1 | unsigned; GPG-signed, which is what GitHub does to a merge it makes (the web button, `gh pr merge`, Dependabot); SSH-signed by a key not listed; a signature of another kind; the tip of a push that replaced history, whoever signed it (`github.event.forced`, v1.32.0) |
-| 2 | it could not verify: an empty list, a commit the checkout lacks, a checkout on another commit than `github.sha` (v1.32.0), a runner without `ssh-keygen -Y`, its own crash |
+| 1 | unsigned; GPG-signed, which is what GitHub does to a merge it makes (the web button, `gh pr merge`, Dependabot); SSH-signed by a key not listed; a signature of another kind; the tip of a push that replaced history, whoever signed it (`github.event.forced`, v1.32.0); a tip that does not contain `deployed-sha`, whoever signed it |
+| 2 | it could not verify: an empty list, a commit the checkout lacks, a checkout on another commit than `github.sha` (v1.32.0), a `deployed-sha` that is no full commit id or not in the checkout, a runner without `ssh-keygen -Y`, its own crash |
 
 Every path but exit 0 fails the step: the action has no report mode. A caller still rolling it out
 sets `continue-on-error: true` on the step, so the deploy carries on and the refusal stays an error
@@ -2091,13 +2196,36 @@ whatever tip the branch holds, so the branch's existing tip needs a signature to
 **What a signature does not say (v1.32.0).** It says who made a commit, not that the commit belongs on
 this branch now: any commit an operator ever signed verifies — an old one, or `dev`'s signed tip
 fast-forwarded onto `main` — so a token holder could still force, or fast-forward, a signed commit onto
-the deploy branch. Two of those shapes are refused here: a push that replaced history
+the deploy branch. Three of those shapes are refused here: a push that replaced history
 (`github.event.forced`; exit 1 whoever signed the tip — a deploy's tip must be a fast-forward of what was
-there), and a checkout on another commit than `github.sha` (a dispatch's `ref` input would verify one
-commit and build another; exit 2, naming both). The fast-forward of a sideways signed commit is the
-caller's to refuse, with a check that the tip contains what is deployed: shop-site's `deploy.yml` fails
-when the commit production serves (`/version.txt`) is newer on `main` than the one it builds, and
-portal-wp `dev`'s `deploy-kinsta.yml` has a `Refuse a rollback` step over its live marker.
+there), a checkout on another commit than `github.sha` (a dispatch's `ref` input would verify one
+commit and build another; exit 2, naming both), and, for a caller that passes `deployed-sha`, a tip that
+does not contain the commit production serves.
+
+**Without `deployed-sha` a refused force-push still deploys, one run later.** The refused tip stays on the
+branch, and `github.event.forced` is empty on a dispatch or a schedule, and `false` on the next push. Read
+the live commit first and hand it over, with `fetch-depth: 0` on the checkout:
+
+```yaml
+- name: The commit production serves
+  id: live
+  run: |
+    sha=$(curl -fsS --max-time 20 https://www.example.com/version.txt | tr -cd '0-9a-f')
+    echo "sha=${sha:-unknown}" >> "$GITHUB_OUTPUT"
+- uses: creme-ypsilon/ci-actions/verify-signature@v1
+  with:
+    deployed-sha: ${{ steps.live.outputs.sha }}
+    allowed-signers: |
+      alice namespaces="git" ssh-ed25519 AAAA…
+```
+
+An empty value checks nothing, so a step that could not read the id passes a word such as `unknown`, which
+is refused (exit 2). A first deploy has nothing live yet: leave the input out until then. What stays the
+caller's to judge is a signed commit that does contain the live one, such as `dev`'s tip ahead of `main`.
+shop-site's `deploy.yml` and portal-wp `dev`'s `deploy-kinsta.yml` (`Refuse a rollback`) carry a check of
+their own against the live commit, from before this input.
+
+**What a caller sees change after v1.33.0:** nothing until it passes `deployed-sha`.
 
 **Self-test:** `bash verify-signature/scripts/selftest.sh` (real git and `ssh-keygen`, throwaway keys;
 since v1.32.0 the force-push, `event.forced: false`, an unsigned force-push, the checkout mismatch and
@@ -2114,10 +2242,14 @@ that carries the step:
 
 1. every directory under `pages-dir` (`src/pages`) is ASCII — Astro dynamic
    routes (`[slug]`, `[...path]`) are literal and allowed;
-2. every file path under `dist` is ASCII — `uploads-exclude`
+2. every page path (`.html`) under `dist` is ASCII, in the same strict set. Any other
+   file fails only on what breaks its own URL: a byte that is not printable ASCII, or a
+   `%`, `?` or `#`, so `_astro/logo@2x.png` passes. `uploads-exclude`
    (`/wp-content/uploads/`) is exempt, those are downloads, not page URLs;
 3. every entry under `products-dir` (`src/content/products`, shop-site shape) is
    `[a-zA-Z0-9._-]` with no `%` — skipped when the directory is absent.
+
+Each of the three may be a symlink to a directory. A symlink inside one is not followed.
 
 `greek-urls-ok: 'true'` exempts 1 + 2 for a site whose page slugs are
 deliberately Greek (author-astro); 3 still runs — a bad product slug 404s
@@ -2137,14 +2269,18 @@ regardless of policy.
 ```
 
 Exit `0` clean · `1` a finding — the step fails, so the deploy never runs ·
-`2` the gate faulted (no `dist/`, an abort) — also fails, and says it is a fault,
-never a verdict. A finding's title counts every bad path; the log and the
+`2` the gate faulted (no `dist/`, one with no file to grade, an abort) — also fails,
+and says it is a fault, never a verdict. A finding's title counts every bad path; the log and the
 step summary list the first 20 of each audit, then `…and N more` (v1.29.8).
 The regex is the fleet's regression anchor
 `[^]a-zA-Z0-9._/[-]` (literal `]` first, `-` last, no backslashes: the
 backslashed form was a permanent no-op on every grep, 2026-07-31);
 `latin-urls/scripts/selftest.sh` pins it by mutation, and the self-test
 workflow runs it on bash 5 (ubuntu) and bash 3.2 (macos).
+
+**What a caller sees change after v1.33.0:** an asset with an ASCII name such as `logo@2x.png` no
+longer stops the deploy. Two things do that used to pass: an existing but empty `dist/` (exit `2`),
+and a bad name in a `dist/`, `src/pages` or products directory that is a symlink (exit `1`).
 
 **Why this exists (2026-09-22).** The same three audits lived in the fleet's
 pre-push hook, which needed a full local `bun run build` — on the content sites

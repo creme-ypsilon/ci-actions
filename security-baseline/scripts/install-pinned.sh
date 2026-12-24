@@ -96,8 +96,11 @@ if [ "$tool" = semgrep ]; then
 	fi
 	venv="$base/semgrep-$version-venv"
 	rm -rf "$venv"
-	python3 -m venv "$venv" || die "semgrep: python3 -m venv failed (is python3-venv installed?)"
-	if ! "$venv/bin/python" -m pip install --quiet --disable-pip-version-check --no-input \
+	# -I on both: this runs in the caller's checkout, and a plain `python3 -m` looks for the module
+	# there first, so a `venv.py` or `pip.py` at the root of a pull request ran here as code and could
+	# install a semgrep of its own.
+	python3 -I -m venv "$venv" || die "semgrep: python3 -m venv failed (is python3-venv installed?)"
+	if ! "$venv/bin/python" -I -m pip install --quiet --disable-pip-version-check --no-input \
 		--require-hashes --only-binary :all: -r "$req"; then
 		rm -rf "$venv"
 		die "semgrep $version: pip refused to install it from $why (a hash mismatch, a dependency the lock does not hold, or a failed download; pip's reason is above). Nothing was installed."

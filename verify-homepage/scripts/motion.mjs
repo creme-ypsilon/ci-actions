@@ -70,14 +70,14 @@ const REDUCED = (H) => {
   return { findings, running };
 };
 
-export async function runMotion({ newContext, gotoSettle, url, vp, opts = {} }) {
+export async function runMotion({ newContext, newPage, gotoSettle, url, vp, opts = {} }) {
   const budget = Number.isFinite(opts.clsBudget) ? opts.clsBudget : 0.1;
   const out = { findings: [], notes: [], stats: { running: 0, cls: 0, shifts: 0 }, fault: '' };
   try {
     // 1. reduced motion
     let ctx = await newContext(vp, { reducedMotion: 'reduce' });
     try {
-      const page = await ctx.newPage();
+      const page = await newPage(ctx);
       await gotoSettle(page, url);
       const r = await inPage(page, REDUCED);
       out.findings.push(...r.findings);
@@ -88,7 +88,7 @@ export async function runMotion({ newContext, gotoSettle, url, vp, opts = {} }) 
     // 2. layout shift, in a fresh context
     ctx = await newContext(vp);
     try {
-      const page = await ctx.newPage();
+      const page = await newPage(ctx);
       await page.addInitScript(() => {
         const w = (window.__vhCls = { sum: 0, n: 0, max: 0, flagged: 0, ok: true });
         try {

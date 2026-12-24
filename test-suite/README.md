@@ -16,6 +16,7 @@ flip `fail-on-fail: true` to turn it into a real gate. Two floors keep it safe b
 |---|---|---|
 | No `package.json` / `composer.json` (**no stack**) | `0` (green) ⚠️ **nothing ran** | nothing to test |
 | Stack present but **no test config** (no `test` script / no runner / npm-init placeholder) | `0` (green) ⚠️ **nothing ran** | a repo without tests is **never** blocked |
+| The manifest (`package.json` / `composer.json`) is there but **does not parse** | `0`, or `1` under `fail-on-fail: true` | a fault (`status=error`): whether it configures a suite is unknown |
 | Tests ran, all passed | `0` (green) | — |
 | Tests ran, ≥1 failed, `fail-on-fail: false` (default) | `0` | **report-only** — surfaced, would block if enforcing |
 | Tests ran, ≥1 failed, `fail-on-fail: true` | `1` | **BLOCKED** — the gate is enforcing |
@@ -44,6 +45,14 @@ actually has:
   (dev)dependency; else **no tests**.
 - **PHP** — a `composer.json` `"test"` script → `composer test`; else `vendor/bin/pest`; else
   `vendor/bin/phpunit`; else **no tests**.
+
+A manifest that exists and does not parse (merge-conflict markers, a truncated file) is a **fault**,
+never "no tests configured": `status=error` names the file and the parse error, and it blocks when
+`fail-on-fail` (or `isolate-files` with `fail-on-isolation`) does. Before, such a repo read as having
+no tests, and an enforcing gate went green having run nothing. A leading UTF-8 BOM in `package.json`
+is stripped, as npm does; composer refuses one, so in `composer.json` it is a parse failure. A PHP
+repo whose `composer.json` does not parse still runs a vendored pest/phpunit, with a ⚠️ note naming
+the parse error. With an explicit `test-command` the manifest is not consulted for the command.
 
 Set `test-command` to override resolution entirely (e.g. `pnpm test:ci`,
 `vendor/bin/phpunit --testsuite unit`) — it runs verbatim via the shell.
@@ -126,6 +135,11 @@ The action **runs** the suite — it does **not** install dependencies or the ru
 | `isolate-files` | no | `false` | `true` = after a green suite, run each PHPUnit test file alone and name every file that fails ([below](#each-test-file-alone--isolate-files-phpunit)). PHP only. |
 | `fail-on-isolation` | no | `false` | `true` = BLOCK when a file fails alone or the files cannot be listed; `false` = report-only. Independent of `fail-on-fail`. |
 
+`fail-on-fail`, `isolate-files` and `fail-on-isolation` take `true` or `false` in any case (`'True'`,
+`'TRUE'`). Any other value (`yes`, `1`) reads as `false`, and the job log and the summary say so:
+`⚠️ fail-on-fail is "yes", neither true nor false: read as false`. Before, `'True'` read as `false`
+without a word.
+
 ## Each test file alone — `isolate-files` (PHPUnit)
 
 PHPUnit **loads every test file before it runs any**. A function or class that one file's harness
@@ -162,6 +176,12 @@ test-suite: ❌ status=fail — BLOCKED — the suite is green (…) but 2 of 22
   that one file is a fault (`status=error`) naming the problem. A plain PHPUnit invocation
   (`php phpunit.phar`, `vendor/bin/phpunit`) is what it needs; a resolved `composer test` gets its
   arguments after `--`.
+- **The command must run PHPUnit once.** A composer `test` script that is an array of two phpunit
+  commands, or `phpunit -c a.xml && phpunit -c b.xml`, lists one run's files where the suite ran two,
+  so more than one `Available test files:` header or PHPUnit banner in the listing is a fault
+  (`status=error`) like the ones above; before, it said each file passes alone with half of them
+  untried. Give each PHPUnit run its own step. `cd sub && php phpunit.phar` is one run and works; a
+  `phpunit --version &&` in front prints a second banner, so drop it.
 - **PHP stack only** (`stack: php`). On any other stack the check cannot run, which is a fault
   like the two above.
 - **A fault blocks when a check you made blocking could not run.** A missing working-directory, a
@@ -261,6 +281,11 @@ and fault rules. The offline legs set the env directly, so CI adds `isolate-file
 calls the action through `action.yml` on that fixture three times. With the inputs on it must fail;
 with them unset it must pass; and with them on again after the fixture's file is fixed it must pass,
 so the failure is the check and not a crash.
+
+Three later blocks run `run.mjs` end to end over: a manifest that is there and does not parse (a BOM,
+conflict markers, composer with and without a vendored runner, an explicit `test-command`); a command
+that runs PHPUnit twice, chained and as a composer script array, beside `cd sub && phpunit`, which
+must keep working; and the true/false inputs in any case, with any other value reported.
 
 The summary's cut (v1.29.9) is pinned the same way. `fitReport()` is held to a cut built by hand at
 every cap from 923 to 1,213 bytes, and `run.mjs` runs end to end over `phpunit-many-stub.sh` (`sh`,

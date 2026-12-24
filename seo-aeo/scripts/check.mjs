@@ -15,14 +15,17 @@ import {
   analyzeLlmsGuidance, parseSkillsIndex, gradeSkillArtifacts, analyzeArd, analyzeTrustPages,
   sameSite,
 } from './agent.mjs';
+import { readFlag, readCount, readUrls, readToken, tokenScope, locationOf, followFetch, retryOnce } from './net.mjs';
+import { extractLocs, expandSitemap } from './sitemap.mjs';
 
 const env = process.env;
-const FAIL_ON_CRITICAL = env.FAIL_ON_CRITICAL === 'true';
-const MAX_URLS = Math.max(1, parseInt(env.MAX_URLS || '15', 10) || 15);
-const VERIFY_TOKEN = env.VERIFY_TOKEN || '';
-const SITEMAP_SAMPLE = Math.max(0, parseInt(env.SITEMAP_SAMPLE ?? '10', 10) || 0);
-const SAMPLE_PER_TEMPLATE = Math.max(0, parseInt(env.SAMPLE_PER_TEMPLATE || '0', 10) || 0);
-const AI_UA_PROBE = env.AI_UA_PROBE === 'true';
+const badInputs = [];
+const FAIL_ON_CRITICAL = readFlag('fail-on-critical', env.FAIL_ON_CRITICAL, false, badInputs);
+const MAX_URLS = readCount('max-urls', env.MAX_URLS, 15, 1, badInputs);
+const VERIFY_TOKEN = readToken('verify-token', env.VERIFY_TOKEN, badInputs);
+const SITEMAP_SAMPLE = readCount('sitemap-sample', env.SITEMAP_SAMPLE, 10, 0, badInputs);
+const SAMPLE_PER_TEMPLATE = readCount('sample-per-template', env.SAMPLE_PER_TEMPLATE, 0, 0, badInputs);
+const AI_UA_PROBE = readFlag('ai-ua-probe', env.AI_UA_PROBE, false, badInputs);
 const AI_PROBE_UAS = [
   ['GPTBot', 'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; GPTBot/1.3; +https://openai.com/gptbot)'],
   ['OAI-SearchBot', 'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; OAI-SearchBot/1.3; +https://openai.com/searchbot)'],
@@ -50,50 +53,33 @@ const ICON = { critical: '❌', warn: '⚠️', info: 'ℹ️', ok: '✅' };
 // page-controlled string in a report line goes through it, and every line starts with our text.
 const graded = [];
 const norm2 = (u) => { try { const x = new URL(u); return (x.origin + x.pathname).replace(/\/+$/, '') || x.origin; } catch { return null; } };
-const extractLocs = (xml) => [...String(xml).matchAll(/<loc>\s*(?:<!\[CDATA\[)?\s*([^<\s\]]+)\s*(?:\]\]>)?\s*<\/loc>/gi)].map((m) => m[1]);
 
 const baseHeaders = { 'user-agent': 'Mozilla/5.0 (compatible; ci-actions-seo/1.0; +https://github.com/creme-ypsilon/ci-actions)' };
 // The WAF-bypass token + LiteSpeed cookie go ONLY to the configured host(s) and their www/apex
 // variants — never to a redirect/sitemap target on another origin. undici forwards custom
-// headers across cross-origin redirects (it only strips Cookie/Authorization), so we gate the
-// token by host ourselves and follow page redirects manually to re-scope it per hop.
+// headers across cross-origin redirects (it only strips Cookie/Authorization), so net.mjs
+// gates the token by host and scheme, and follows page redirects manually to re-scope it per hop.
 const TOKEN_HEADERS = VERIFY_TOKEN ? { 'x-verify-source': VERIFY_TOKEN, cookie: '_lscache_vary=1' } : {};
-const ALLOWED_HOSTS = new Set();
-for (const u of [...(env.URLS || '').split(/\s+/), env.SITEMAP_URL || ''].filter(Boolean)) {
-  try { const h = new URL(u).host, apex = h.replace(/^www\./, ''); [h, apex, 'www.' + apex].forEach((x) => ALLOWED_HOSTS.add(x)); } catch { /* ignore */ }
-}
-function headersFor(url) {
-  let host = ''; try { host = new URL(url).host; } catch { /* none */ }
-  return ALLOWED_HOSTS.has(host) ? { ...baseHeaders, ...TOKEN_HEADERS } : { ...baseHeaders };
-}
+const scope = tokenScope();
+for (const u of [...readUrls(env.URLS), env.SITEMAP_URL || '']) scope.add(u);
+const headersFor = (url) => (scope.allows(url) ? { ...baseHeaders, ...TOKEN_HEADERS } : { ...baseHeaders });
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-async function fetchOnce(url, opts = {}) {
-  const r = await fetch(url, { headers: headersFor(url), redirect: opts.redirect || 'follow', signal: AbortSignal.timeout(opts.timeout || 25000) });
-  const body = opts.headOnly ? '' : await r.text();
-  return { status: r.status, finalUrl: r.url, redirected: r.redirected, headers: Object.fromEntries(r.headers), body, location: r.headers.get('location') };
-}
-// Page fetches follow redirects MANUALLY (re-evaluating headersFor each hop) so the token is
-// never carried to an off-host redirect target. `accept` sets the Accept header (the agent legs ask
-// for text/markdown); `raw` also returns the body's bytes (a skill digest is over the bytes served).
-// TextDecoder is what r.text() uses: UTF-8, a leading BOM dropped.
-async function followFetch(url, { accept = '', raw = false } = {}, maxHops = 6) {
-  let current = url, redirected = false;
-  for (let i = 0; i < maxHops; i++) {
-    const headers = accept ? { ...headersFor(current), accept } : headersFor(current);
-    const r = await fetch(current, { headers, redirect: 'manual', signal: AbortSignal.timeout(25000) });
-    const loc = r.headers.get('location');
-    if (r.status >= 300 && r.status < 400 && loc) { current = new URL(loc, current).href; redirected = true; continue; }
-    const bytes = Buffer.from(await r.arrayBuffer());
-    return { status: r.status, finalUrl: current, redirected, headers: Object.fromEntries(r.headers), body: new TextDecoder().decode(bytes), ...(raw ? { bytes } : {}) };
-  }
-  throw new Error('too many redirects');
-}
-// Retry once on a NETWORK/timeout error (transient) — never on a real HTTP status.
-async function fetchPage(url, opts = {}) {
-  try { return await followFetch(url, opts); }
-  catch (e1) { await sleep(1500); try { return await followFetch(url, opts); } catch (e2) { return { error: e2.message || String(e2) }; } }
+// Each URL is fetched once a run and re-read from here: the page list, the sitemap's children and
+// samples, a canonical target and the site files overlap. Another Accept is another question. The
+// bytes are kept, not the text: they sit outside the heap, where a thousand pages would not fit.
+const fetched = new Map();
+const keyOf = (url, accept = '') => { let u = url; try { const x = new URL(url); x.hash = ''; u = x.href; } catch { /* as given */ } return `${accept} ${u}`; };
+const reread = (r) => (r.error ? r : { ...r, body: new TextDecoder().decode(r.bytes) });
+// `accept` sets the Accept header (the agent legs ask for text/markdown); `fresh` asks again.
+async function fetchPage(url, { accept = '', fresh = false } = {}) {
+  const key = keyOf(url, accept);
+  if (!fresh && fetched.has(key)) return reread(fetched.get(key));
+  const r = await retryOnce(() => followFetch(url, accept ? (u) => ({ ...headersFor(u), accept }) : headersFor));
+  const { body, ...kept } = r;
+  fetched.set(key, kept);
+  // Where the redirects landed is a URL that was read too.
+  if (!r.error && !r.redirectFault && r.redirected) fetched.set(keyOf(r.finalUrl, accept), { ...kept, redirected: false });
+  return r;
 }
 const ok2xx = (s) => s >= 200 && s < 300;
 // A WAF/bot challenge, a transient origin error or a network failure: the leg could not look. Never a
@@ -101,41 +87,32 @@ const ok2xx = (s) => s >= 200 && s < 300;
 const couldNotLook = (r) => (r.error ? `fetch failed (${safe(r.error, 100)})`
   : ([401, 403, 408, 425, 429].includes(r.status) || (r.status >= 500 && r.status < 600)) ? `HTTP ${r.status}` : '');
 
+// One answer, its redirect not followed; each URL is asked once here too, or not at all when a page
+// fetch already had its answer.
+const hops = new Map();
+function firstAnswer(url) {
+  const page = fetched.get(keyOf(url));
+  if (page && !page.error && !page.redirected) return { status: page.status, location: null };
+  if (!hops.has(url)) hops.set(url, (async () => {
+    const r = await fetch(url, { headers: headersFor(url), redirect: 'manual', signal: AbortSignal.timeout(12000) });
+    await r.body?.cancel();
+    return { status: r.status, location: locationOf(r.headers) };
+  })());
+  return hops.get(url);
+}
 // Manual redirect chain (≤5 hops) for one host variant.
 async function probeRedirect(label, host, startUrl) {
   const chain = [];
   let url = startUrl;
   try {
     for (let i = 0; i < 5; i++) {
-      const r = await fetchOnce(url, { redirect: 'manual', headOnly: true, timeout: 12000 });
-      chain.push({ url, status: r.status, location: r.location });
-      if (r.status >= 300 && r.status < 400 && r.location) { url = new URL(r.location, url).href; continue; }
+      const { status, location } = await firstAnswer(url);
+      chain.push({ url, status, location });
+      if (status >= 300 && status < 400 && location) { url = new URL(location, url).href; continue; }
       break;
     }
     return { label, host, variant: startUrl, chain };
   } catch (e) { return { label, host, variant: startUrl, error: e.message }; }
-}
-
-// ---- build the URL list ----
-async function expandSitemap(sm, maxChildren = 5) {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const r = await fetchPage(sm);
-    if (!r.error && r.status >= 200 && r.status < 300) {
-      const locs = extractLocs(r.body);
-      // a sitemap index points to child sitemaps — expand one level
-      if (/<sitemapindex\b/i.test(r.body) && locs.length) {
-        const kids = [];
-        for (const child of locs.slice(0, maxChildren)) {
-          const cr = await fetchPage(child);
-          if (!cr.error) kids.push(...extractLocs(cr.body));
-        }
-        return kids;
-      }
-      return locs;
-    }
-    await sleep(1500);
-  }
-  return [];
 }
 
 // Report lines already echoed to the job log, so the crash path's re-flush echoes only the new ones.
@@ -165,41 +142,59 @@ function finish(code) {
 }
 
 (async () => {
-  let urls = [];
-  let sitemapTotal = 0;
+  let urls = readUrls(env.URLS);   // the caller's own first, so a long sitemap never pushes them past max-urls
+  let sitemap = { urls: [], dead: '', problems: [] };
   const inputGiven = !!(env.URLS || env.SITEMAP_URL);
   const templates = parseTemplateMap(env.TEMPLATE_MAP);
   let templateGroups = 0;
   if (env.SITEMAP_URL) {
-    const all = await expandSitemap(env.SITEMAP_URL, SAMPLE_PER_TEMPLATE ? 50 : 5);
-    sitemapTotal = all.length;
+    sitemap = await expandSitemap(env.SITEMAP_URL, (url, fresh) => fetchPage(url, { fresh }), SAMPLE_PER_TEMPLATE ? 50 : 5);
     if (SAMPLE_PER_TEMPLATE) {
-      const s = samplePerTemplate(all, SAMPLE_PER_TEMPLATE, templates.rules);
+      const s = samplePerTemplate(sitemap.urls, SAMPLE_PER_TEMPLATE, templates.rules);
       templateGroups = s.groups;
       urls.push(...s.urls);
-    } else urls.push(...all);
+    } else urls.push(...sitemap.urls);
   }
-  if (env.URLS) urls.push(...env.URLS.split(/[\s]+/));
   urls = [...new Set(urls.map((u) => u.trim()).filter(Boolean))];
   const truncated = urls.length > MAX_URLS;
   urls = urls.slice(0, MAX_URLS);
 
+  // Each child sitemap whose pages are missing from this run, a row of its own.
+  const noteChildren = () => {
+    if (!sitemap.problems.length) return;
+    note('### Sitemap');
+    for (const p of sitemap.problems) note(`- ⚠️ ${safe(p.where)} — ${safe(p.why, 160)}; its pages were not checked`);
+    note('');
+  };
+
   note('## 🔎 seo-aeo — SEO + AEO/GEO gate (JS-disabled crawler view)');
   note('');
+  for (const b of badInputs) note(`- ⚠️ input \`${b.name}\` is "${safe(b.raw, 40)}" (want ${b.want}) — using ${b.used}`);
 
-  if (!inputGiven) { note('- no `urls`/`sitemap-url` configured — nothing to check (skipped)'); finish(0); }
+  if (!inputGiven) {
+    // Green, and it guards nothing: an input that came out empty reads like a pass unless it is said out loud.
+    note('- ⚠️ no `urls`/`sitemap-url` configured — nothing to check (skipped)');
+    flush();
+    if (ANNOTATE) say('::warning title=seo-aeo::neither urls nor sitemap-url is set, so nothing was checked');
+    finish(0);
+  }
   if (urls.length === 0) {
-    note('- ❌ **no URLs resolved** — `sitemap-url`/`urls` was set but expanded to nothing (the gate checked zero pages).');
+    note('- ❌ **no URLs resolved** — `sitemap-url`/`urls` was set but expanded to nothing (the gate checked zero pages).' + (sitemap.dead ? ` ${safe(env.SITEMAP_URL)}: ${safe(sitemap.dead, 160)}` : ''));
     note('');
-    note('**critical: 1 · warnings: 0**');
+    noteChildren();
+    note(`**critical: 1 · warnings: ${badInputs.length + sitemap.problems.length}**`);
     note(FAIL_ON_CRITICAL ? 'BLOCKED — gate checked nothing.' : 'report-only — would BLOCK under fail-on-critical.');
     graded.push({ id: 'no-urls-resolved', sev: SEV.CRIT, where: env.SITEMAP_URL || '' });
     finish(FAIL_ON_CRITICAL ? 1 : 0);
   }
 
   note(`- mode: ${FAIL_ON_CRITICAL ? '**BLOCK on critical**' : 'report-only (never blocks)'}`);
-  note(`- pages checked: ${urls.length}${truncated ? ` (capped at max-urls=${MAX_URLS} of ${sitemapTotal} in sitemap — partial coverage)` : ''}`);
-  if (templateGroups) note(`- sampled: up to ${SAMPLE_PER_TEMPLATE} per template across ${templateGroups} template(s), from ${sitemapTotal} sitemap URLs`);
+  note(`- pages checked: ${urls.length}${truncated ? ` (capped at max-urls=${MAX_URLS} of ${sitemap.urls.length} in sitemap — partial coverage)` : ''}`);
+  if (templateGroups) note(`- sampled: up to ${SAMPLE_PER_TEMPLATE} per template across ${templateGroups} template(s), from ${sitemap.urls.length} sitemap URLs`);
+  // Beside pages that were checked, a sitemap nobody could read is infra, as a page is; one that was read
+  // and lists none is the site's.
+  const sitemapSev = sitemap.unread ? SEV.WARN : SEV.CRIT;
+  if (sitemap.dead) note(`- ${ICON[sitemapSev]} **${sitemap.unread ? 'sitemap not read' : 'no URLs resolved'}** — \`sitemap-url\` ${safe(env.SITEMAP_URL)} yielded no page (${safe(sitemap.dead, 160)}); only \`urls\` was checked`);
   if (templates.bad.length) note(`- ⚠️ ignored \`template-map\` line(s): ${templates.bad.map((b) => `\`${safe(b, 60)}\``).join(', ')}`);
   if (CRITICAL_CHECKS.length) {
     const ok = CRITICAL_CHECKS.filter((c) => T1_CHECKS.has(c));
@@ -212,7 +207,7 @@ function finish(code) {
   const promote = new Set(CRITICAL_CHECKS.filter((c) => T1_CHECKS.has(c)));
   const elevate = (finding) => (finding.sev === SEV.WARN && promote.has(finding.id)) ? { ...finding, sev: SEV.CRIT } : finding;
 
-  let crit = 0, warn = 0, info = 0;
+  let crit = 0, warn = badInputs.length + sitemap.problems.length, info = 0;
   const tally = (findings, where) => findings.forEach((x) => {
     graded.push({ ...x, where });
     if (x.sev === SEV.CRIT) crit++; else if (x.sev === SEV.WARN) warn++; else if (x.sev === SEV.INFO) info++;
@@ -222,6 +217,9 @@ function finish(code) {
       note(`${indent}- ${ICON[x.sev]} \`${x.id}\` — ${safe(x.msg, 300)}`);
     }
   };
+
+  if (sitemap.dead) tally([{ id: 'no-urls-resolved', sev: sitemapSev }], env.SITEMAP_URL);
+  noteChildren();
 
   // ---- per-page ----
   note('### Pages');
@@ -243,7 +241,7 @@ function finish(code) {
       note(`- ⚠️ ${safe(url)} — origin returned HTTP ${r.status} (WAF/bot-challenge or transient origin error) — set \`verify-token\` if WAF-fronted; infra-WARN, not critical`);
       skip(`HTTP ${r.status}`); continue;
     }
-    const res = analyzePage({ requestUrl: url, finalUrl: r.finalUrl, status: r.status, headers: r.headers, html: r.body });
+    const res = analyzePage({ requestUrl: url, finalUrl: r.finalUrl, status: r.status, redirectFault: r.redirectFault, headers: r.headers, html: r.body });
     res.findings = res.findings.map(elevate);
     pages.push(res);
     tally(res.findings, res.url);
@@ -277,7 +275,7 @@ function finish(code) {
     for (const sm of smCandidates) { const rr = await fetchPage(sm); if (!rr.error && rr.status >= 200 && rr.status < 300 && /<(sitemapindex|urlset)\b/i.test(rr.body)) { smResp = rr; break; } }
     hostFindings.push(analyzeSitemap(smResp));
 
-    hostFindings.push(...await sitemapDepth(smResp));
+    hostFindings.push(...await sitemapDepth(smResp, new Set(sitemap.problems.map((p) => p.where))));
 
     const llmsResp = await fetchPage(origin + '/llms.txt');
     hostFindings.push(...analyzeLlms(llmsResp.error ? { status: 0, body: '' } : llmsResp));
@@ -388,16 +386,20 @@ function finish(code) {
 
 // The whole sitemap, not its front: every urlset's <lastmod>, and a sample of its URLs spread from
 // first to last. A URL that answered like a WAF is not a dead one, so only what looked is graded.
-async function sitemapDepth(smResp) {
+// `named` holds the children the Sitemap section already reported.
+async function sitemapDepth(smResp, named) {
   if (!ok2xx(smResp.status)) return [];
-  const sets = [];
+  const sets = [], lost = [];
   if (/<sitemapindex\b/i.test(smResp.body)) {
-    for (const child of extractLocs(smResp.body).slice(0, 50)) {
+    const children = extractLocs(smResp.body);
+    for (const child of children.slice(0, 50)) {
       const c = await fetchPage(child);
       if (!c.error && ok2xx(c.status)) sets.push(c.body);
+      else if (!named.has(child)) lost.push({ id: 'sitemap-child', sev: SEV.WARN, msg: `child sitemap ${safe(child, 160)} was not read: ${couldNotLook(c) || `HTTP ${c.status}`}` });
     }
+    if (children.length > 50) lost.push({ id: 'sitemap-child', sev: SEV.INFO, msg: `${children.length - 50} of ${children.length} child sitemaps were not read: past the first 50` });
   } else sets.push(smResp.body);
-  const out = [...analyzeSitemapLastmod(sets)];
+  const out = [...lost, ...analyzeSitemapLastmod(sets)];
   const locs = [...new Set(sets.flatMap(extractLocs))];
   const sample = spreadSample(locs, SITEMAP_SAMPLE);
   if (!sample.length) return out;
@@ -409,7 +411,9 @@ async function sitemapDepth(smResp) {
     looked++;
     if (!ok2xx(r.status)) dead.push(`${safe(u, 120)} HTTP ${r.status}`);
   }
-  if (dead.length) out.push({ id: 'sitemap-url-status', sev: SEV.WARN, msg: `${dead.length} of ${looked} sitemap URLs sampled across ${locs.length} did not answer 200: ${dead.slice(0, 5).join(', ')}` });
+  // None answered: INFO, which a promotion does not raise, since a refusal is no verdict about the sitemap.
+  if (!looked) out.push({ id: 'sitemap-url-status', sev: SEV.INFO, msg: `none of the ${sample.length} sitemap URLs sampled across ${locs.length} could be read (refused, or no answer), so their status was not graded` });
+  else if (dead.length) out.push({ id: 'sitemap-url-status', sev: SEV.WARN, msg: `${dead.length} of ${looked} sitemap URLs sampled across ${locs.length} did not answer 200: ${dead.slice(0, 5).join(', ')}` });
   else out.push({ id: 'sitemap-url-status', sev: SEV.OK, msg: `${looked} of ${locs.length} sitemap URLs sampled, all 200` });
   return out;
 }
@@ -476,7 +480,7 @@ async function agentReadiness(origin, { robotsResp, smResp, llmsResp }) {
       let u = null; try { u = new URL(e.url, idx.finalUrl); } catch { /* unparseable */ }
       if (!u || !/^https?:$/.test(u.protocol)) { artifacts.push({ ...e, status: 0 }); continue; }
       if (!sameSite(u.host, host)) { artifacts.push({ ...e, offSite: true }); continue; }
-      const a = await fetchPage(u.href, { raw: true });
+      const a = await fetchPage(u.href);
       artifacts.push({ ...e, url: u.href, status: a.error ? 0 : a.status, headers: a.headers || {}, bytes: a.bytes || Buffer.alloc(0) });
     }
     out.push(...findings, ...gradeSkillArtifacts(artifacts, findings));

@@ -17,9 +17,9 @@ silently un-enforce every repo.
 | Tier | Behaviour | Checks |
 |---|---|---|
 | **T0 — CRITICAL** | always blocks (when `fail-on-critical`, the default) | `sast-critical` (semgrep community ERROR on the diff — *today's block, unchanged*); `secret-pattern` (gitleaks pattern on the diff — *today's block, unchanged*); `secret-verified` (trufflehog `--only-verified` on the **diff range** — NEW; a provider just authenticated it → ~zero FP) |
-| **T1 — promotable WARN** | reports; a caller ELEVATES any id to CRITICAL via `critical-checks` | `sca-critical`, `sca-high` (osv-scanner); the custom **WP/PHP** rules (`wp-nonce-missing`, `wp-cap-missing`, `wp-sql-unprepared`, `wp-unserialize`, `wp-file-include`, `wp-rest-error-detail`, `wp-rest-error-detail-laundered`, `wp-weak-crypto`, `turnstile-test-key`); the custom **Astro/TS/RN** rules (`ts-dangerous-html`, `ts-eval`, `ts-child-process`, `ts-public-secret-leak`, `ts-ssrf`, `ts-open-redirect`, `ts-secret-in-log`, `rn-insecure-storage`, `rn-cleartext-http`); the **GitHub-Actions** rules (`gha-unpinned-action`, `gha-script-injection`, `gha-pr-target`); `dockerfile-lint`; `argv-secret` (a secret spelled into a child's argv — §argv-secret); `wp-rest-gate-case` (a REST gate that tests the route case-sensitively — §wp-rest-gate-case) |
+| **T1 — promotable WARN** | reports; a caller ELEVATES any id to CRITICAL via `critical-checks` | `sca-critical`, `sca-high` (osv-scanner); the custom **WP/PHP** rules (`wp-nonce-missing`, `wp-cap-missing`, `wp-sql-unprepared`, `wp-unserialize`, `wp-file-include`, `wp-rest-error-detail`, `wp-rest-error-detail-laundered`, `wp-weak-crypto`, `turnstile-test-key`, and since v1.34.0 `wp-sql-from-request`, `wp-code-exec`, `wp-ssrf`, `wp-tls-verify-off`); the custom **Astro/TS/RN** rules (`ts-dangerous-html`, `ts-eval`, `ts-child-process`, `ts-public-secret-leak`, `ts-ssrf`, `ts-open-redirect`, `ts-secret-in-log`, `rn-insecure-storage`, `rn-cleartext-http`); the **GitHub-Actions** rules (`gha-unpinned-action`, `gha-script-injection`, `gha-pr-target`); `dockerfile-lint`; `argv-secret` (a secret spelled into a child's argv — §argv-secret); `wp-rest-gate-case` (a REST gate that tests the route case-sensitively — §wp-rest-gate-case) |
 | **T1 — hardening** (v1.30.0) | as above: WARN until a caller promotes it | `wf-no-permissions`, `wf-cancel-deploy`, `wf-ssh-keyscan`, `wf-secret-in-run`, `vendor-pin` (§Workflow hardening and vendor pins) |
-| **T1 — the scanned commit configuring its scanner** (v1.32.0) | as above: WARN until a caller promotes it | `sast-suppressed` (a semgrep finding a `nosemgrep` comment on its line would have removed), `secret-suppressed` (a gitleaks finding a `gitleaks:allow` comment on its added line would have removed), `scan-config-changed` (a `.gitleaks.toml`, `.gitleaksignore`, `.semgrepignore` or `osv-scanner.toml` added or changed in the range) — §Honest limits |
+| **T1 — the scanned commit configuring its scanner** (v1.32.0) | as above: WARN until a caller promotes it | `sast-suppressed` (a semgrep finding a `nosemgrep` comment on its line would have removed), `secret-suppressed` (a gitleaks finding a `gitleaks:allow` comment on its added line would have removed; since v1.34.0 also an added line with `trufflehog:ignore`), `scan-config-changed` (a `.gitleaks.toml`, `.gitleaksignore`, `.semgrepignore`, `osv-scanner.toml` or `.hadolint.yaml` added or changed in the range) — §Honest limits |
 | **T2 — advisory** | reports (WARN/INFO); never promotable | `sca-moderate`/`sca-low` (INFO); `wp-unescaped-output` (syntactic XSS — too FP-heavy to promote); `wp-rest-wp-error-detail` (`WP_Error::get_error_message()` in a REST/AJAX body — usually the *intended* client message, so advisory-only); `ts-cors-wildcard`; `secrets-history` (full-history baseline — clearing needs a history rewrite, so it can **never** be a merge precondition — and what the diff's secret legs find in a commit the base already holds: trufflehog since v1.19.7, gitleaks since v1.19.8) |
 
 The CRITICAL core is exactly what a clean repo always passes; **a failure there is always a real
@@ -64,6 +64,12 @@ keeps those working with zero edits**; the new WARN tiers ride along automatical
 
 ## Inputs
 
+`true` and `false` are read in any case (v1.34.0; until then a quoted `False` or `TRUE` took the other
+branch in silence). A value an input does not know is named in the scanner notes and read as the
+default, except `scan-scope`, where it means `full`. A scanner a run will not call is not installed:
+no trufflehog under `verified-secrets: off`, no osv-scanner under `enable-sca: false`, no hadolint in a
+repository that tracks no Dockerfile.
+
 | Input | Default | Notes |
 |---|---|---|
 | `scan-scope` | `diff` | `diff` (changed files vs base) or `full` (whole tree). Keep `diff` — `full` re-scans vendored WP core / deps and can newly-block. |
@@ -72,9 +78,9 @@ keeps those working with zero edits**; the new WARN tiers ride along automatical
 | `critical-checks` | `''` | Comma/space list of **T1** ids to elevate to CRITICAL for **this** caller. T0 ids are already critical; T2/unknown ids are reported and ignored. |
 | `first-party-owners` | `''` | **Extra** owners exempt from `gha-unpinned-action`. Already exempt with no config: `actions`/`github`, the caller's own owner, and **this action's own owner**. Only needed for a *third* owner (a second org whose actions you also control). |
 | `report-mode` | `false` | Onboarding escape hatch: report even T0 without blocking (loud banner). Must stay `false` for an enforcing caller. Pair with `report-mode-reason`. |
-| `semgrep-config` | `p/security-audit` | Community SAST ruleset (registry id or a vendored local path for full air-gap). The custom rule packs are always vendored-local. |
-| `semgrep-severity` | `ERROR` | Community-rule severity that blocks. |
-| `verified-secrets` | `auto` | `auto`/`on` = trufflehog `--only-verified` (provider test-auth egress); `off` = air-gap mode (gitleaks pattern floor still blocks), and the way to run without trufflehog. |
+| `semgrep-config` | `p/security-audit` | Community SAST ruleset (registry id or a vendored local path for full air-gap); several are separated by commas or spaces. **`p/security-audit` holds no rule for PHP** (none of its 225 on 2026-12-23), so by default nothing in PHP blocks as `sast-critical`: the vendored WP/PHP pack grades it, and warns until promoted. Adding `p/php` blocks on PHP too; it does not know WordPress's own escaping, so rehearse it under `report-mode` first. The custom rule packs are always vendored-local. |
+| `semgrep-severity` | `ERROR` | The lowest community-rule severity that blocks: `WARNING` blocks on WARNING and ERROR rules, `INFO` on all three. Until v1.34.0 it named one level, so `WARNING` ran no ERROR rule. |
+| `verified-secrets` | `auto` | `auto`/`on` = trufflehog `--only-verified` (provider test-auth egress); `off` (or `false`) = air-gap mode (gitleaks pattern floor still blocks), and the way to run without trufflehog. |
 | `enable-sca` | `true` | osv-scanner dependency audit (WARN; package-coordinate egress to osv.dev). `false` runs without osv-scanner. |
 | `enable-secrets-history` | `true` | Full-history secret baseline (WARN). Set `false` on huge repos to save CI minutes. |
 | `*-version` | _(pinned)_ | `semgrep` `1.178.0` / `gitleaks` `8.30.1` / `trufflehog` `3.95.6` / `osv` `v2.4.0` / `hadolint` `2.12.0`. Overriding one requires the matching `*-sha256` (§Pinned tools). |
@@ -245,13 +251,13 @@ it looked and found nothing, or it **could not look**:
 | Scanner | Could not look |
 |---|---|
 | any | not installed; killed or timed out; output over the 64 MB cap; its collector crashed. A run of 10 s or more says how long it took: a registry stall leaves no other trace. |
-| semgrep | exit 2 or higher, or 1 with no results (without `--error`, which this gate never passes, 1 is not "findings"); no JSON report; an `errors[]` entry at `level: "error"`: a rule or config that did not load, or semgrep's engine failing on a file (an AST builder or fatal error, which semgrep itself exits 2 for). A per-file `warn` (a file it could not fully parse or finish) is listed under scanner notes and is not a fault. |
+| semgrep | exit 2 or higher, or 1 with no results (without `--error`, which this gate never passes, 1 is not "findings"); no JSON report; an `errors[]` entry at `level: "error"`: a rule or config that did not load, or semgrep's engine failing on a file (an AST builder or fatal error, which semgrep itself exits 2 for); an `.astro`, `.mts` or `.cts` file that could not be read to make its `.ts` copy (v1.34.0). A per-file `warn` (a file it could not fully parse or finish) is listed under scanner notes and is not a fault. |
 | gitleaks | exit other than 0 (it runs with `--exit-code 0`); exit 0 with no report written; a report that is not a JSON array; no git history to read, checked before it runs, because outside a repository gitleaks exits 0 with `[]`; on the diff, a finding whose commit's ancestry git cannot tell (the key blocks as new; v1.19.8); on the diff, what the range's merges add that it could not read (§What a merge adds, v1.20.0); on the diff, a range whose log git cannot finish (`git log -p -U0 <base>..HEAD`, gitleaks' own, run first because gitleaks exits 0 with `[]` on it; §The scanners' own logs, v1.20.1) |
 | trufflehog | exit other than 0 — it runs with `--fail-on-scan-errors`, since without it a `--since-commit` it cannot resolve exits 0 having scanned nothing; a JSON result line cut short; on the diff, no commit to stop a walk at (`git merge-base` of the base and a walk's tip failed, timed out or was killed; for a second tip, only a clean "they share no commit" walks it to its root instead), a range git cannot list (`git rev-list`), or a checkout it cannot clone, each checked before trufflehog runs; a finding whose commit's ancestry git cannot tell (the key blocks as new). With several walks the reason names the first that failed and its tip (v1.19.7), or the merge whose own changes it walked; and what the range's merges add that could not be read (§What a merge adds, v1.20.0); a walk whose log git cannot finish in the clone (trufflehog's own, run first because trufflehog exits 0 having read nothing on it; §The scanners' own logs, v1.20.1) |
 | osv-scanner | exit other than 0, 1 or 128; exit 1 with no results; 128 with `Error during extraction` on stderr (a lockfile it could not parse), or with a tracked npm/composer lockfile and no `Scanned … found N packages` line (one it did not read, such as a `bun.lockb`). Otherwise 128 is nothing to audit: no lockfile, or every lockfile read and empty (v1.19.5; measured on v2.4.0) |
 | hadolint | no JSON array; exit other than 0 or 1 (1 = a rule fired) |
 | wp-rest-gate-case | the `git grep` for the hooks, or for the hooked callbacks' bodies, failed: an exit other than 0, or 1 with a `fatal`/`error` line on stderr (1 alone is "no match"); a PHP file it found but could not grade: unreadable, over 2 MB, or one the parser gave up on (brackets nested over 256 deep). What it did grade is still reported (v1.25.0) |
-| git | the diff that lists the changed files failed: a `base-ref` or PR base that does not resolve, which gitleaks would read as an empty range and exit 0 on; `git ls-files` failed |
+| git | the diff that lists the changed files failed: a `base-ref` or PR base that does not resolve, which gitleaks would read as an empty range and exit 0 on; `git ls-files` failed; on the diff, the search of the range for `trufflehog:ignore` comments failed (v1.34.0; its one check, `secret-suppressed`, only warns unless promoted) |
 
 Each failure belongs to a **leg** (one scanner pass: semgrep's community, rule-pack and GitHub-Actions
 runs are three legs), and a leg is judged by the checks it could have found:
@@ -514,10 +520,24 @@ carries a stable `metadata.checkId`, and is **FP-disciplined** against the real 
 - **WP/PHP** rules exclude committed `wp-admin/`/`wp-includes/`/`vendor/`/`*.phar`, require request
   data to reach a sink directly (low FP), and treat a guard call (`check_admin_referer`,
   `current_user_can`) in **any** position (statement, `if`, `||`) as present.
-- **Astro/TS** rules match only **request/props-derived** / non-constant operands — a
-  `set:html={JSON.stringify(schema)}`, a fixed-origin `fetch`, `createSecureStore()` do not fire.
-  `child_process` is receiver-constrained so `RegExp.exec` doesn't false-fire. The
-  `PUBLIC_*_SITE_KEY` (a Turnstile *site* key is public by design) is excluded.
+  `wp-sql-unprepared` reads a query's text wherever the call holds it, concatenated or with a second
+  argument too since v1.34.0, and lets pass what `prepare()` could not bind or need not: a table name,
+  an integer, a value already escaped. Since v1.34.0 the pack also follows request data, through
+  variables of one function, into the text of a `$wpdb` query (`wp-sql-from-request`, a table name
+  included), into a command or code sink (`wp-code-exec`) and into the origin of a server-side request
+  (`wp-ssrf`; a fixed host with a request-built path or query is silent, and so is `wp_safe_remote_*`),
+  and flags TLS verification switched off (`wp-tls-verify-off`).
+- **Astro/TS** rules match only **request/props-derived** / non-constant operands — a fixed-origin
+  `fetch`, `createSecureStore()` do not fire. `child_process` is receiver-constrained so `RegExp.exec`
+  doesn't false-fire. The `PUBLIC_*_SITE_KEY` (a Turnstile *site* key is public by design) is excluded.
+  `turnstile-test-key` knows the keys Cloudflare publishes for tests since v1.34.0, and leaves test
+  files alone, where such a key belongs.
+  semgrep reads no `.astro`, `.mts` or `.cts` file, even one named on its command line, so until
+  v1.34.0 no rule here had graded one. Each is now scanned as a `.ts` copy: for `.astro` that is its
+  frontmatter and its `<script>` bodies, on their own lines. The template is not graded (§Honest limits).
+  A full scan copies what semgrep's own walk would read: nothing under `tests/`, `build/`, `dist/` and the
+  rest of its default list, or, where the repository has a `.semgrepignore`, nothing that file names.
+  A rule's own path filter sees a copy's file name alone, not its directories.
 - **GHA** rules audit the fleet's own CI: a third-party `uses:` not SHA-pinned, `github.event.*`
   in a `run:` block, the `pull_request_target` trigger. An action ref may carry **subdirectory
   segments** (`gradle/actions/setup-gradle@v4` is one action, not two path components); the
@@ -685,9 +705,11 @@ fleet shipped it twice: a CF7 proxy gate, then a second plugin's namespace gate.
   WARN. Honoured on purpose: the base's
   `.gitleaksignore`; the `gitleaks:allow` comment on the history leg, and on a run with no base
   (`scan-scope: full`), which also honours the checkout's own ignore file, as gitleaks would, and says
-  so in the scanner notes. Still read from the checkout: `.semgrepignore` (flagged when it changes, not
-  bypassed — semgrep names the paths it skipped only under `--verbose`, which the legs' `--quiet`
-  excludes) and `osv-scanner.toml` (its leg is WARN-tier). The fleet on 2026-11-04: no checkout root
+  so in the scanner notes. Still read from the checkout: `osv-scanner.toml` and `.hadolint.yaml` (their legs are WARN-tier, and
+  a change to either is flagged), and `.semgrepignore` under `scan-scope: full` alone: a diff run names
+  each file to semgrep, which then ignores that list. trufflehog drops a key on a line that says
+  `trufflehog:ignore` and has no flag to stop it, so an added line that says so is `secret-suppressed`
+  too (v1.34.0). The fleet on 2026-11-04: no checkout root
   holds a `.gitleaks.toml`; `gitleaks:allow` appears in agency.example (one test file) and portal-mobile
   (docs), `.gitleaksignore` in ci-actions, shop-astro, portal-wp `dev` (39 entries) and
   portal-mobile — all in their bases, so no diff run newly reports one.
@@ -714,6 +736,12 @@ fleet shipped it twice: a CF7 proxy gate, then a second plugin's namespace gate.
   never saw a Greek-named file, and the run passed. hadolint's full-tree `git ls-files` dropped a
   Dockerfile under a Greek directory the same way. Every git path listing in `scan.mjs` now reads
   `-z`; a full-scope semgrep run, which walks `.` itself, was never affected.
+- **An `.astro` template is not graded (v1.34.0).** Its expressions are not TypeScript, so `set:html={…}`
+  and a request value printed in the markup are nobody's finding here. A changed file in a language no
+  pack reads (`.vue`, `.cs`, `.swift`, …) is counted by extension in the scanner notes: a PASS says
+  nothing about it.
+- **A malicious package is `sca-critical` (v1.34.0).** An advisory whose id starts `MAL-` says the
+  package itself is malware and carries no CVSS score, so it used to be graded as high.
 - **No reachability.** OSS semgrep + osv-scanner are syntactic / present-in-tree; there is no
   dataflow-reachability (a Pro/cloud feature, air-gap-forbidden). A dep CVE means "present", not
   "exploitable" — the report says so.
@@ -979,6 +1007,14 @@ fleet shipped it twice: a CF7 proxy gate, then a second plugin's namespace gate.
   check goes red under at least one. `selftest-pins.sh` holds `rules/gitleaks.toml` to the
   pin (the header's version and source URL, the body's sha256 below the sentinel, at least 200
   `[[rules]]`): 5 targeted mutants of the file each turn it red.
+- `node scripts/selftest-scope.mjs` (v1.34.0) — what each scanner is handed: which files, under which
+  flags, in which batches, and that a finding in a staged copy comes back under its own file and line;
+  what `needs.mjs` tells the install step; the reading of every input. The pure modules first, then the
+  real `scan.mjs` over throwaway repositories with stub scanners that log their argv.
+- `bash scripts/selftest-semgrep.sh` (v1.34.0) — the same asked of the real pinned semgrep: a finding in
+  an `.astro` file's code and in a `.mts` file, a file whose name starts with a dash, a severity floor
+  that keeps the levels above it, a query with 20,000 characters before its variable, and a full scan
+  whose copies follow semgrep's own walk, with and without a `.semgrepignore`. The runner runs it; no network.
 - `bash scripts/selftest-rules.sh` — `semgrep --test` over every rule pack (each bad fixture
   fires, each good fixture stays silent).
 - `bash scripts/selftest-nosem.sh` (v1.32.0) — the semgrep behaviour `sast-suppressed` rests on, on the
@@ -1102,7 +1138,11 @@ change to either is a release). `scripts/rest-gate-case.mjs` — the pure `wp-re
 a small PHP tokenizer, the callbacks hooked to the REST filters, one level of helper; `scan.mjs`
 finds and reads the files. `scripts/outcome.mjs` — pure classification of each finished
 scanner process (looked, or could not look and why) and the map of legs to the checks each can emit
-(§When a scanner cannot look). `scripts/scan.mjs` — CLI: resolves the diff base, runs the
+(§When a scanner cannot look). `scripts/inputs.mjs` — one reading of every input, shared by `scan.mjs` and
+`scripts/needs.mjs`, which tells the install step which optional scanners this run calls.
+`scripts/targets.mjs` — pure file selection: what is a Dockerfile, a name safe to hand a scanner, the
+batches, the `.ts` copy of a file semgrep would skip, the lines a `trufflehog:ignore` covers.
+`scripts/scan.mjs` — CLI: resolves the diff base, runs the
 scanners, normalizes their output into `{checkId, rule, file, line, msg}` findings, tiers + promotes
 via the engine, renders a per-check report to `GITHUB_STEP_SUMMARY` and the job log, annotates each
 CRITICAL (`annotations()` in `tiers.mjs`), exits non-zero under `fail-on-critical` only on a

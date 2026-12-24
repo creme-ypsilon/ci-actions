@@ -21,19 +21,62 @@ rules:
     languages: [php]
     severity: WARNING
     message: >-
-      $wpdb query with an interpolated PHP variable and no $wpdb->prepare() — SQL injection
+      $wpdb query with a PHP variable in its text and no $wpdb->prepare() — SQL injection
       (CWE-89). Bind values with $wpdb->prepare("... %d/%s ...", $args).
     metadata: { checkId: wp-sql-unprepared, cwe: "CWE-89", owasp: "A03:2021-Injection", tier: T1 }
     paths:
       exclude: ["**/wp-admin/**", "**/wp-includes/**", "**/vendor/**", "**/node_modules/**", "**/*.phar", "**/woocommerce/**", "**/tests/**", "**/*test*.php"]
     patterns:
+      - pattern: $wpdb->$F($Q, ...)
+      - metavariable-regex: { metavariable: $F, regex: '^(query|get_results|get_var|get_row|get_col)$' }
+      - metavariable-pattern:
+          metavariable: $Q
+          pattern-either:
+            - pattern: '"...$X..."'
+            - pattern: $L . $R
+      # Read left to right, the text must reach a variable that is none of: a $wpdb table name, the name
+      # right after FROM / JOIN / INTO / UPDATE / TABLE (prepare() could not bind it before %i) unless it
+      # is the request's own, a value already an integer or escaped. The loop is possessive (`*+`): it never
+      # goes back into one of those, and holds no state per word, or a long text passes the engine's limit.
+      - metavariable-regex:
+          metavariable: $Q
+          regex: '(?is)^(?:\$wpdb->|\b(?:from|join|into|update|table(?:\s+if(?:\s+not)?\s+exists)?)\s+[`{\x27"\s.]*\$(?!_(?:GET|POST|REQUEST|COOKIE|SERVER)\b)[\w>\[\]-]+(?:(?:\}\{?|\s*\.\s*)\$(?!_(?:GET|POST|REQUEST|COOKIE|SERVER)\b)[\w>\[\]-]+)*|\b(?:absint|intval|esc_sql)\s*\(\s*\$|\(int\)\s*\$|\w+|[^$\w(]+|\()*+\$\w'
+      - pattern-not: $wpdb->$M(<... $wpdb->prepare(...) ...>, ...)
+
+  # What the rule above does not see: request data that reaches the text through a variable ($sql built a
+  # line earlier), and a table name the request picks, which that rule lets pass. An id of its own, being taint.
+  - id: wp-sql-from-request
+    languages: [php]
+    severity: WARNING
+    message: >-
+      Request data becomes part of the text of a $wpdb query, a table or column name included — SQL
+      injection (CWE-89). prepare() binds values, and names only as %i: take the name from an allow-list.
+    metadata: { checkId: wp-sql-from-request, cwe: "CWE-89", owasp: "A03:2021-Injection", tier: T1 }
+    paths:
+      exclude: ["**/wp-admin/**", "**/wp-includes/**", "**/vendor/**", "**/node_modules/**", "**/*.phar", "**/woocommerce/**", "**/tests/**", "**/*test*.php"]
+    options: { taint_assume_safe_indexes: true, taint_assume_safe_booleans: true, taint_assume_safe_numbers: true }
+    mode: taint
+    pattern-sources:
       - pattern-either:
-          - pattern: $wpdb->query("...$X...")
-          - pattern: $wpdb->get_results("...$X...")
-          - pattern: $wpdb->get_var("...$X...")
-          - pattern: $wpdb->get_row("...$X...")
-          - pattern: $wpdb->get_col("...$X...")
-      - pattern-not: $wpdb->$M($wpdb->prepare(...))
+          - pattern: $_GET
+          - pattern: $_POST
+          - pattern: $_REQUEST
+          - pattern: $_COOKIE
+    pattern-sanitizers:
+      - pattern: $wpdb->prepare(...)
+      - pattern: absint(...)
+      - pattern: intval(...)
+      - pattern: count(...)
+      - pattern: esc_sql(...)
+      - pattern: sanitize_key(...)
+      - pattern: sanitize_sql_orderby(...)
+      - pattern: (int) $X
+      - pattern: (float) $X
+    pattern-sinks:
+      - patterns:
+          - pattern: $wpdb->$F($Q, ...)
+          - metavariable-regex: { metavariable: $F, regex: '^(query|get_results|get_var|get_row|get_col)$' }
+          - focus-metavariable: $Q
 
   # ---- CWE-352: CSRF — state-changing request handler with no nonce verification ----
   - id: wp-nonce-missing
@@ -69,8 +112,11 @@ rules:
       # deep-expression-statement guard: excludes the sink if the enclosing function calls a
       # nonce check in ANY position (bare statement, if-condition, `|| wp_die()`).
       - pattern-not-inside: function $FN(...) { ... <... check_ajax_referer(...) ...>; ... }
+      - pattern-not-inside: function (...) { ... <... check_ajax_referer(...) ...>; ... }
       - pattern-not-inside: function $FN(...) { ... <... check_admin_referer(...) ...>; ... }
+      - pattern-not-inside: function (...) { ... <... check_admin_referer(...) ...>; ... }
       - pattern-not-inside: function $FN(...) { ... <... wp_verify_nonce(...) ...>; ... }
+      - pattern-not-inside: function (...) { ... <... wp_verify_nonce(...) ...>; ... }
 
   # ---- CWE-862: missing authorization — privileged request handler with no capability check ----
   - id: wp-cap-missing
@@ -96,8 +142,11 @@ rules:
           - pattern: wp_insert_user(...)
       - pattern-regex: '\$_(POST|GET|REQUEST)\b'
       - pattern-not-inside: function $FN(...) { ... <... current_user_can(...) ...>; ... }
+      - pattern-not-inside: function (...) { ... <... current_user_can(...) ...>; ... }
       - pattern-not-inside: function $FN(...) { ... <... map_meta_cap(...) ...>; ... }
+      - pattern-not-inside: function (...) { ... <... map_meta_cap(...) ...>; ... }
       - pattern-not-inside: function $FN(...) { ... <... user_can(...) ...>; ... }
+      - pattern-not-inside: function (...) { ... <... user_can(...) ...>; ... }
 
   # ---- CWE-502: PHP object injection — unserialize() of request data ----
   - id: wp-unserialize-user-input
@@ -135,9 +184,15 @@ rules:
     patterns:
       - pattern-either:
           - pattern: include($ARG)
+          - pattern: include_once($ARG)
           - pattern: require($ARG)
-          - pattern: readfile($ARG)
-          - pattern: file_get_contents($ARG)
+          - pattern: require_once($ARG)
+          - pattern: readfile($ARG, ...)
+          - pattern: file_get_contents($ARG, ...)
+          - pattern: file($ARG, ...)
+          - pattern: fopen($ARG, ...)
+          - pattern: unlink($ARG, ...)
+          - pattern: wp_delete_file($ARG)
       # $ARG must carry request input ...
       - metavariable-pattern:
           metavariable: $ARG
@@ -145,18 +200,15 @@ rules:
             - pattern: <... $_GET ...>
             - pattern: <... $_POST ...>
             - pattern: <... $_REQUEST ...>
-      # ... and must NOT be wrapped in a path sanitizer (rule-level pattern-not; the
+      # ... and must NOT be wrapped in what leaves no path in it (read off its text: the
       # metavariable-pattern form of pattern-not does not exclude reliably in this engine).
-      - pattern-not: include(<... basename(...) ...>)
-      - pattern-not: include(<... sanitize_file_name(...) ...>)
+      - metavariable-regex:
+          metavariable: $ARG
+          regex: '(?is)^(?!.*(?:\b(?:sanitize_file_name|(?:wp_)?basename|sanitize_key|absint|intval)\s*\(|\(int\)))'
       - pattern-not: include(<... realpath(...) ...>)
-      - pattern-not: require(<... basename(...) ...>)
-      - pattern-not: require(<... sanitize_file_name(...) ...>)
+      - pattern-not: include_once(<... realpath(...) ...>)
       - pattern-not: require(<... realpath(...) ...>)
-      - pattern-not: readfile(<... basename(...) ...>)
-      - pattern-not: readfile(<... sanitize_file_name(...) ...>)
-      - pattern-not: file_get_contents(<... basename(...) ...>)
-      - pattern-not: file_get_contents(<... sanitize_file_name(...) ...>)
+      - pattern-not: require_once(<... realpath(...) ...>)
 
   # ---- CWE-209: information disclosure — exception detail in a REST / AJAX response ----
   - id: wp-rest-exception-detail
@@ -254,6 +306,7 @@ rules:
               - pattern: wp_send_json_success(...)
           # admin-gated diagnostic surface — exempt (the SAFE pattern: detail behind a cap check)
           - pattern-not-inside: function $FN(...) { ... <... current_user_can(...) ...>; ... }
+          - pattern-not-inside: function (...) { ... <... current_user_can(...) ...>; ... }
 
   # ---- (b) a debug-labeled array key holds a raw internal accessor (the laundered SOURCE) ----
   - id: wp-error-data-array-detail
@@ -305,6 +358,7 @@ rules:
       - pattern-not-inside: trigger_error(...)
       # exempt an admin-gated diagnostic builder (cap check in the same function)
       - pattern-not-inside: function $FN(...) { ... <... current_user_can(...) ...>; ... }
+      - pattern-not-inside: function (...) { ... <... current_user_can(...) ...>; ... }
 
   # ---- (c) error detail reflected into a redirect / query arg on a (public) page ----
   - id: wp-error-detail-in-redirect
@@ -333,6 +387,7 @@ rules:
           - pattern-inside: wp_safe_redirect(...)
           - pattern-inside: wp_redirect(...)
       - pattern-not-inside: function $FN(...) { ... <... current_user_can(...) ...>; ... }
+      - pattern-not-inside: function (...) { ... <... current_user_can(...) ...>; ... }
 
   # ---- (d) WP_Error wrapping unsanitized upstream/provider body text ----
   - id: wp-error-upstream-text
@@ -379,14 +434,163 @@ rules:
     languages: [php]
     severity: WARNING
     message: >-
-      A Cloudflare Turnstile TEST sitekey (0x0000000000000000000000) is hardcoded in PHP —
-      the widget always-passes and enforces no bot protection (CWE-345). Read the real key
-      from config and fail closed if unset.
+      A Cloudflare Turnstile TEST key (or an all-zero one) is hardcoded in PHP — with a test
+      key every token passes, or every one fails, and no bot is stopped (CWE-345). Read the
+      real key from config and fail closed if unset.
     metadata: { checkId: turnstile-test-key, cwe: "CWE-345", tier: T1 }
     paths:
       exclude: ["**/vendor/**", "**/node_modules/**", "**/*.phar", "**/tests/**", "**/*test*.php"]
     patterns:
-      - pattern-regex: '0x0{22}'
+      # 0x and 22 zeros is a placeholder; the rest are the keys Cloudflare publishes for tests: site keys
+      # 1x…AA/BB, 2x…AB/BB, 3x…FF (20 zeros), secret keys 1x, 2x, 3x…AA (31 zeros).
+      - pattern-regex: '\b(?:0x0{22}|[1-3]x0{20}(?:AA|AB|BB|FF)|[1-3]x0{31}AA)\b'
+
+  # ---- CWE-78/94: request data run as a command or as code (taint: through a variable too) ----
+  - id: wp-code-exec-user-input
+    languages: [php]
+    severity: WARNING
+    message: >-
+      Request data reaches a command or code sink (exec / shell_exec / system / passthru / popen /
+      proc_open / backticks / eval / call_user_func) — command or code injection (CWE-78 / CWE-94).
+      Quote each argument with escapeshellarg(); pick a callable from a fixed list.
+    metadata: { checkId: wp-code-exec, cwe: "CWE-78", owasp: "A03:2021-Injection", tier: T1 }
+    paths:
+      exclude: ["**/wp-admin/**", "**/wp-includes/**", "**/vendor/**", "**/node_modules/**", "**/*.phar", "**/woocommerce/**", "**/tests/**", "**/*test*.php"]
+    options: { taint_assume_safe_indexes: true }   # a value looked up by a request's key is the list's, not the request's
+    mode: taint
+    pattern-sources:
+      - pattern-either:
+          - pattern: $_GET
+          - pattern: $_POST
+          - pattern: $_REQUEST
+          - pattern: $_COOKIE
+          - pattern: $REQ->get_param(...)
+          - pattern: $REQ->get_params(...)
+          - pattern: $REQ->get_json_params(...)
+          - pattern: $REQ->get_body_params(...)
+          - pattern: $REQ->get_query_params(...)
+          - pattern: $REQ->get_url_params(...)
+    pattern-sanitizers:
+      - pattern: escapeshellarg(...)
+      - pattern: escapeshellcmd(...)
+      - pattern: absint(...)
+      - pattern: intval(...)
+      - pattern: (int) $X
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: eval($CODE)
+              - pattern: exec($CODE, ...)
+              - pattern: shell_exec($CODE)
+              - pattern: system($CODE, ...)
+              - pattern: passthru($CODE, ...)
+              - pattern: popen($CODE, ...)
+              - pattern: proc_open($CODE, ...)
+              - pattern: call_user_func($CODE, ...)
+              - pattern: call_user_func_array($CODE, ...)
+          - focus-metavariable: $CODE
+      - pattern: '`...`'
+
+  # ---- CWE-918: the request picks the ORIGIN of a server-side HTTP call (taint) ----
+  # A request value inside a URL whose start is fixed picks a path or a query, not the host: the right
+  # side of a concatenation, an interpolated string, a query argument and an encoded value are all clean.
+  # wp_safe_remote_* refuses private addresses and is the fix, so it is no sink.
+  - id: wp-ssrf-user-input
+    languages: [php]
+    severity: WARNING
+    message: >-
+      The URL of a server-side request comes from the request — SSRF (CWE-918): the visitor picks the
+      host, an internal one included. Use wp_safe_remote_get() / wp_safe_remote_post(), or an
+      allow-list of hosts.
+    metadata: { checkId: wp-ssrf, cwe: "CWE-918", owasp: "A10:2021-SSRF", tier: T1 }
+    paths:
+      exclude: ["**/wp-admin/**", "**/wp-includes/**", "**/vendor/**", "**/node_modules/**", "**/*.phar", "**/woocommerce/**", "**/tests/**", "**/*test*.php"]
+    options: { taint_assume_safe_indexes: true }   # a value looked up by a request's key is the list's, not the request's
+    mode: taint
+    pattern-sources:
+      - pattern-either:
+          - pattern: $_GET
+          - pattern: $_POST
+          - pattern: $_REQUEST
+          - pattern: $_COOKIE
+          - pattern: $REQ->get_param(...)
+          - pattern: $REQ->get_params(...)
+          - pattern: $REQ->get_json_params(...)
+          - pattern: $REQ->get_body_params(...)
+          - pattern: $REQ->get_query_params(...)
+          - pattern: $REQ->get_url_params(...)
+    pattern-sanitizers:
+      - patterns:
+          - pattern: $L . $R
+          - pattern-not: "'https://' . $R"
+          - pattern-not: "'http://' . $R"
+          - focus-metavariable: $R
+      - patterns:
+          - pattern: '"...$X..."'
+          # Not where the variable is the host, nor where it is the only one and comes first. This runs over
+          # the file's text, not the string's, so there is no `^` to anchor it to.
+          - pattern-not-regex: '"(?:(?:https?:)?//\{?\$|\{?\$[^$"]*")'
+      - patterns:
+          - pattern-either:
+              - pattern: add_query_arg($ARG, $URL)
+              - pattern: add_query_arg($KEY, $ARG, $URL)
+          - focus-metavariable: $ARG
+      - patterns:
+          - pattern: sprintf($FORMAT, ...)
+          - metavariable-regex: { metavariable: $FORMAT, regex: '^(?!["\x27](?:%|https?://%))' }
+      - patterns:   # only what the first placeholder takes can pick the host
+          - pattern: sprintf($FORMAT, $HOST, ..., $ARG, ...)
+          - metavariable-regex: { metavariable: $FORMAT, regex: '^(?!["\x27]%s://)' }
+          - focus-metavariable: $ARG
+      - pattern: home_url(...)
+      - pattern: site_url(...)
+      - pattern: rest_url(...)
+      - pattern: admin_url(...)
+      - pattern: wp_http_validate_url(...)
+      - pattern: rawurlencode(...)
+      - pattern: urlencode(...)
+      - pattern: http_build_query(...)
+      - pattern: sanitize_key(...)
+      - pattern: absint(...)
+      - pattern: intval(...)
+      - pattern: (int) $X
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: wp_remote_get($URL, ...)
+              - pattern: wp_remote_post($URL, ...)
+              - pattern: wp_remote_head($URL, ...)
+              - pattern: wp_remote_request($URL, ...)
+              - pattern: curl_init($URL)
+              - pattern: curl_setopt($CH, CURLOPT_URL, $URL)
+          - focus-metavariable: $URL
+
+  # ---- CWE-295: TLS certificate checks turned off ----
+  # Literal `false`/0 only: `'sslverify' => apply_filters( 'https_local_ssl_verify', false )`, core's own
+  # idiom for a request to itself, stays clean.
+  - id: wp-tls-verify-off
+    languages: [php]
+    severity: WARNING
+    message: >-
+      TLS certificate verification is turned off for this request — anyone on the path can read and
+      rewrite it, credentials included (CWE-295). Remove the option; fix the certificate or the CA
+      bundle instead.
+    metadata: { checkId: wp-tls-verify-off, cwe: "CWE-295", owasp: "A02:2021-Crypto-Failures", tier: T1 }
+    paths:
+      exclude: ["**/wp-admin/**", "**/wp-includes/**", "**/vendor/**", "**/node_modules/**", "**/*.phar", "**/woocommerce/**", "**/tests/**", "**/*test*.php"]
+    pattern-either:
+      # the value is the match, so a finding in a long argument array names the option's own line
+      - patterns:
+          - pattern-either:
+              - pattern: array(..., 'sslverify' => $OFF, ...)
+              - pattern: $ARGS['sslverify'] = $OFF;
+              - pattern: array(..., CURLOPT_SSL_VERIFYPEER => $OFF, ...)
+              - pattern: array(..., CURLOPT_SSL_VERIFYHOST => $OFF, ...)
+              - pattern: curl_setopt($CH, CURLOPT_SSL_VERIFYPEER, $OFF)
+              - pattern: curl_setopt($CH, CURLOPT_SSL_VERIFYHOST, $OFF)
+          - metavariable-regex: { metavariable: $OFF, regex: '(?i)^(false|0)$' }
+          - focus-metavariable: $OFF
+      - pattern: add_filter('https_ssl_verify', '__return_false', ...)
 
   # ---- CWE-79: unescaped output (ADVISORY / T2 — too FP-heavy to ever promote) ----
   - id: wp-unescaped-output

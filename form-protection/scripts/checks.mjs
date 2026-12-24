@@ -68,6 +68,9 @@ export function classifySitekey(raw, extra = []) {
 //              comma-separated (fields=formType:contact) — for routing fields
 //              a handler checks BEFORE the bot gate. Form-mode probes also
 //              auto-include the form's hidden inputs for the same reason.
+// An entry's `faults` are its own mistakes, [{ id, sev, msg }]: an unknown option, or a selector that
+// does not parse (`unusable`), would switch a probe or its `expect` off in silence.
+const ENTRY_OPTIONS = ['mode', 'token', 'expect', 'fields'];
 export function parseEndpointMap(raw) {
   const entries = [];
   for (const line of String(raw || '').split(/\n+/)) {
@@ -81,8 +84,17 @@ export function parseEndpointMap(raw) {
     const parts = i > 0 ? t.slice(i + 2).trim().split(/\s+/) : [];
     const endpoint = parts.shift() || '';
     if (!selector || !endpoint) { entries.push({ error: t }); continue; }
-    const opts = {};
-    for (const p of parts) { const j = p.indexOf('='); if (j > 0) opts[p.slice(0, j)] = p.slice(j + 1); }
+    const opts = {}, faults = [];
+    const fault = (sev, msg) => faults.push(f('config-error', sev, msg));
+    for (const p of parts) {
+      const j = p.indexOf('='), key = p.slice(0, j);
+      if (j < 1) fault(SEV.WARN, `"${p}" is not an option=value pair, ignored (a value cannot hold a space)`);
+      else if (!ENTRY_OPTIONS.includes(key)) fault(SEV.CRIT, `unknown option "${key}" (known: ${ENTRY_OPTIONS.join(', ')})`);
+      else opts[key] = p.slice(j + 1);
+    }
+    if (opts.mode && !['json', 'form'].includes(opts.mode)) fault(SEV.WARN, `mode "${opts.mode}" is not json or form, so the probe posts a urlencoded form`);
+    let unusable = false;
+    try { load('<form></form>')('form').is(selector); } catch (e) { unusable = true; fault(SEV.CRIT, `not a CSS selector (${e.message}), so nothing is probed`); }
     const fields = {};
     for (const pair of (opts.fields || '').split(',')) {
       const k = pair.indexOf(':');
@@ -93,7 +105,7 @@ export function parseEndpointMap(raw) {
       mode: opts.mode === 'json' ? 'json' : 'form',
       token: opts.token || '',
       expect: opts.expect || '',
-      fields,
+      fields, faults, unusable,
     });
   }
   return entries;
@@ -143,13 +155,14 @@ function resolveUrl(endpoint, base) {
   try { return new URL(endpoint, base).href; } catch { return null; }
 }
 
-// Analyze one fetched page. Returns { findings, surfaces, gatedForms } where
-// each surface is a probe target: { form, page, endpoint, mode, tokenField,
+// Analyze one fetched page. Returns { findings, surfaces, gatedForms, usedEntries } where
+// each surface is a probe target: { form, page, base, endpoint, mode, tokenField,
 // expect, widgetType, mapped }, and gatedForms counts the forms (and formless
 // mapped surfaces) they came from — a form mapped to two endpoints is one form
 // with two surfaces. Endpoints are NOT deduped here — the CLI dedupes across
-// pages before probing.
-export function analyzeForms({ requestUrl, html, endpointMap = [], extraTestKeys = [] }) {
+// pages before probing. `finalUrl` is where the redirects landed: a browser resolves
+// an action, and sends its Origin, from there; the report names the URL as wired.
+export function analyzeForms({ requestUrl, finalUrl = requestUrl, html, endpointMap = [], extraTestKeys = [] }) {
   const $ = load(html);
   const findings = [];
   const surfaces = [];
@@ -221,8 +234,8 @@ export function analyzeForms({ requestUrl, html, endpointMap = [], extraTestKeys
     const action = ($form.attr('action') || '').trim();
     let probed = false;
     for (const entry of entries.length ? entries : [null]) {
-      const endpoint = entry ? resolveUrl(entry.endpoint, requestUrl)
-        : (action ? resolveUrl(action, requestUrl) : null);
+      const endpoint = entry ? resolveUrl(entry.endpoint, finalUrl)
+        : (action ? resolveUrl(action, finalUrl) : null);
       if (!endpoint) {
         findings.push(f('endpoint-unknown', SEV.WARN, entry
           ? `${where} — form-endpoints entry "${entry.selector} => ${entry.endpoint}" does not resolve to a URL; its server-rejects probe skipped`
@@ -230,9 +243,12 @@ export function analyzeForms({ requestUrl, html, endpointMap = [], extraTestKeys
         continue;
       }
       surfaces.push({
-        form: describeForm($, formEl), page: requestUrl, endpoint,
+        form: describeForm($, formEl), page: requestUrl, base: finalUrl, endpoint,
         mode: entry?.mode || 'form',
-        tokenField: entry?.token || (widgetType && TOKEN_FIELD[widgetType]) || '',
+        tokenField: entry?.token || (entry?.mode === 'json' ? 'turnstileToken' : TOKEN_FIELD[widgetType]) || '',
+        // json mode with no token=: a hand-rolled API names its own field, but one fed
+        // Object.fromEntries(new FormData(form)) reads the static widget's. The junk token goes in both.
+        alsoField: entry && !entry.token && entry.mode === 'json' ? TOKEN_FIELD[widgetType] || '' : '',
         expect: entry?.expect || '',
         fields: { ...hiddenFields, ...(entry?.fields || {}) },
         widgetType: widgetType || 'client-rendered',
@@ -249,13 +265,17 @@ export function analyzeForms({ requestUrl, html, endpointMap = [], extraTestKeys
     if (entry.error || usedEntries.has(entry)) continue;
     let hits; try { hits = $(entry.selector); } catch { continue; }
     if (!hits.length) continue;
-    const endpoint = resolveUrl(entry.endpoint, requestUrl);
-    if (!endpoint) continue;
+    usedEntries.add(entry);
+    const endpoint = resolveUrl(entry.endpoint, finalUrl);
     const where = `${entry.selector} on ${requestUrl}`;
+    if (!endpoint) {
+      findings.push(f('endpoint-unknown', SEV.WARN, `${where} — form-endpoints entry "${entry.selector} => ${entry.endpoint}" does not resolve to a URL; its server-rejects probe skipped`));
+      continue;
+    }
     if (scriptKeys.length) gradeScriptKeys(`${where} (sitekey from inline script)`);
     else findings.push(f('widget-not-static', SEV.INFO, `${where} — mapped surface with no static widget markup; sitekey check skipped (client-rendered)`));
     surfaces.push({
-      form: entry.selector, page: requestUrl, endpoint,
+      form: entry.selector, page: requestUrl, base: finalUrl, endpoint,
       mode: entry.mode, tokenField: entry.token || (entry.mode === 'json' ? 'turnstileToken' : ''),
       expect: entry.expect, fields: entry.fields || {},
       widgetType: 'client-rendered', mapped: true,
@@ -268,7 +288,7 @@ export function analyzeForms({ requestUrl, html, endpointMap = [], extraTestKeys
     findings.push(f('no-gated-form', SEV.WARN, `${requestUrl} — no bot-widget form and no form-endpoints match on this page (widget removed, selector drifted, or the wrong URL is wired)`));
   }
 
-  return { findings, surfaces, gatedForms };
+  return { findings, surfaces, gatedForms, usedEntries };
 }
 
 // ---------- probe verdicts ----------
@@ -294,7 +314,8 @@ export function buildProbeBody(surface, kind) {
   const tokenField = defaultTokenField(surface);
   const fields = surface.fields || {};
   if (surface.mode === 'json') {
-    const body = kind === 'junk-token' ? { ...fields, [tokenField]: JUNK_TOKEN } : { ...fields };
+    const junk = Object.fromEntries([tokenField, surface.alsoField].filter(Boolean).map((k) => [k, JUNK_TOKEN]));
+    const body = kind === 'junk-token' ? { ...fields, ...junk } : { ...fields };
     return { body: JSON.stringify(body), contentType: 'application/json' };
   }
   const params = new URLSearchParams(Object.entries(fields));
@@ -305,25 +326,29 @@ export function buildProbeBody(surface, kind) {
   return { body: params.toString(), contentType: 'application/x-www-form-urlencoded' };
 }
 
-const bodyLooksRejected = (body) => {
-  try {
-    const j = JSON.parse(body);
-    return j && typeof j === 'object' && (j.ok === false || j.success === false || (typeof j.error === 'string' && j.error !== ''));
-  } catch { return false; }
+// A `status` word is a refusal only where the entry sets `expect`, which then says WHICH layer refused:
+// Contact Form 7 answers 200 with `spam` from its bot gate and `validation_failed` from its fields.
+const REFUSED = /^(?:spam|validation_failed|acceptance_missing|aborted|error|fail(?:ed)?|rejected|refused|denied|invalid)$/i;
+const refusalIn = (body, expect) => {
+  let j; try { j = JSON.parse(body); } catch { return ''; }
+  if (!j || typeof j !== 'object') return '';
+  if (j.ok === false || j.success === false || (typeof j.error === 'string' && j.error !== '')) return 'ok:false';
+  return expect && typeof j.status === 'string' && REFUSED.test(j.status) ? `status:${j.status}` : '';
 };
 
 // Judge one probe response (pure). kind: 'tokenless' | 'junk-token'.
 // Returns a finding ({id, sev, msg}) — sev OK when the endpoint behaved.
 export function judgeProbe({ kind, status, body, expect, endpoint }) {
   const label = `${endpoint} (${kind} POST)`;
-  const snippet = String(body || '').slice(0, 2048);
+  const text = String(body || '');
 
   if (status >= 200 && status < 300) {
-    if (bodyLooksRejected(snippet)) {
-      if (expect && !snippet.includes(expect)) {
+    const refusal = refusalIn(text, expect);
+    if (refusal) {
+      if (expect && !text.includes(expect)) {
         return f('server-rejects', SEV.CRIT, `${label} — soft-rejected (HTTP ${status}) but WITHOUT the bot-gate signature "${expect}": the reject came from a later layer (field validation / upstream), so the bot gate never fired — server skip-verifies`);
       }
-      return f('server-rejects', SEV.OK, `${label} — soft reject (HTTP ${status}, ok:false body)`);
+      return f('server-rejects', SEV.OK, `${label} — soft reject (HTTP ${status}, ${refusal} body)`);
     }
     return f('server-rejects', SEV.CRIT, `${label} — endpoint ACCEPTED the POST (HTTP ${status}) — the server never verifies the token (skip-verify): bot protection is a client-side decoration`);
   }
@@ -334,7 +359,7 @@ export function judgeProbe({ kind, status, body, expect, endpoint }) {
     return f('probe-inconclusive', SEV.WARN, `${label} — endpoint errored (HTTP ${status}); not a clean reject, verification unconfirmed`);
   }
   // 4xx — rejected. With an expect signature we can assert WHICH layer rejected.
-  if (expect && !snippet.includes(expect)) {
+  if (expect && !text.includes(expect)) {
     return f('server-rejects', SEV.CRIT, `${label} — rejected (HTTP ${status}) but WITHOUT the bot-gate signature "${expect}": the reject came from a different layer (field validation / WAF), so the bot gate did not fire — on a well-formed submission the server would skip-verify`);
   }
   return f('server-rejects', SEV.OK, `${label} — hard reject (HTTP ${status}${expect ? `, signature "${expect}" present` : ''})`);

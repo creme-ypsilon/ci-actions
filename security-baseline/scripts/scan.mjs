@@ -23,17 +23,14 @@ import { argvTargets, findArgvSecrets, argvFinding } from './argv-secret.mjs';
 import { HOOK_GREP, restGateCandidate, findRestGateCase, restGateFinding } from './rest-gate-case.mjs';
 import { findWorkflowHardening, findCdnPins, findVendoredDrift, vendorTarget } from './workflow-hardening.mjs';
 import { LEGS, semgrepOutcome, gitleaksOutcome, trufflehogOutcome, osvOutcome, hadolintOutcome, gitLogOutcome, scrub, errorLine } from './outcome.mjs';
+import { readInputs } from './inputs.mjs';
+import { isDockerfile, asArg, batches, needsStaging, asTypeScript, unreadTypes, ignoreTagLines, IGNORE_TAG } from './targets.mjs';
 
 const env = process.env;
 const ACTION_PATH = env.GITHUB_ACTION_PATH || path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const RULES_DIR = path.join(ACTION_PATH, 'rules');
-const SCAN_SCOPE = (env.SCAN_SCOPE || 'diff').trim();
-const FAIL_ON_CRITICAL = (env.FAIL_ON_CRITICAL || 'true').trim() !== 'false';
-const REPORT_MODE = (env.REPORT_MODE || 'false').trim() === 'true';
-const SEMGREP_CONFIG = (env.SEMGREP_CONFIG || 'p/security-audit').trim();
-const VERIFIED_SECRETS = (env.VERIFIED_SECRETS || 'auto').trim();   // auto | on | off
-const ENABLE_SCA = (env.ENABLE_SCA || 'true').trim() !== 'false';
-const ENABLE_HISTORY = (env.ENABLE_SECRETS_HISTORY || 'true').trim() !== 'false';
+const INPUTS = readInputs(env, { exists: fs.existsSync });
+const { scope: SCAN_SCOPE, failOnCritical: FAIL_ON_CRITICAL, reportMode: REPORT_MODE, enableSca: ENABLE_SCA, enableHistory: ENABLE_HISTORY, verifiedSecrets: VERIFIED_SECRETS } = INPUTS;
 const { promote, ignored } = parsePromote(env.CRITICAL_CHECKS || '');
 // First-party owners for the GHA supply-chain rule = caller's owner ∪ THIS action's own owner ∪
 // whatever the caller declares. The action's own owner is the 2026-08 addition: the fleet's callers
@@ -72,7 +69,7 @@ const ANNOTATE = env.GITHUB_ACTIONS === 'true';   // runner commands are for the
 const say = (s = '') => { try { fs.writeSync(1, `${s}\n`); } catch { console.log(s); } };
 const lines = [];
 const note = (s = '') => lines.push(s);
-const infra = [];   // informational scanner notes (not findings, not faults)
+const infra = [...INPUTS.odd];   // informational scanner notes (not findings, not faults)
 // Scanner legs that could not look: { leg, reason }. Never a finding, and never read as "nothing
 // found" — one whose checks can be CRITICAL for this caller takes the verdict away (see main).
 const faults = [];
@@ -114,6 +111,7 @@ function resolveBase() {
 }
 const BASE = resolveBase();
 const DIFF = SCAN_SCOPE === 'diff' && BASE;
+if (SCAN_SCOPE === 'diff' && !BASE) infra.push('scan-scope: diff found no base to compare with — a shallow checkout holds one commit; set fetch-depth: 0 — so the whole tree was scanned');
 // The changed files are read with -z (v1.24.2), as every git path listing in this file is. Without
 // it git's default core.quotePath prints a path holding a non-ASCII byte C-quoted, `"app/\316\261.php"`:
 // no extension test matches it and no file exists by that name, so every diff-scoped leg dropped a
@@ -135,18 +133,59 @@ const byExt = (files, exts) => (files || []).filter((f) => exts.some((e) => f.to
 // ---------- semgrep ----------
 // One semgrep leg. A leg that could not look is recorded as a fault and still hands back every
 // finding it did report: a scanner that half-failed has not un-found anything.
-function semgrepRun(leg, configs, targets, { severity } = {}) {
-  if (!targets || targets.length === 0) return { results: [] };
+// `names` gives a staged copy's own file back (stage, below): no copy's path reaches the report.
+function semgrepRun(leg, configs, targets, { severities = [], names = new Map() } = {}) {
+  const results = [], skipped = [];
   const args = ['scan', '--json', '--metrics=off', '--disable-version-check', '--quiet', '--no-git-ignore'];
-  if (severity) args.push('--severity', severity);
+  for (const s of severities) args.push('--severity', s);
   for (const c of configs) args.push('--config', c);
-  // --disable-nosem (v1.32.0): a finding a `nosemgrep` comment covers is kept instead of dropped; which one
-  // it is, markSuppressed asks semgrep below, and collectSemgrep emits it as sast-suppressed.
-  const o = semgrepOutcome(run(BIN.semgrep, [...args, '--disable-nosem', ...targets], { timeout: 420000 }));
-  if (!o.looked) couldNotLook(leg, `semgrep ${o.reason}`);
-  if (o.skipped.length) infra.push(`${leg.name}: semgrep could not fully parse or finish ${o.skipped.length} file${o.skipped.length === 1 ? '' : 's'}, the rest were scanned — ${o.skipped.slice(0, 3).map((p) => safe(p, 80)).join(', ')}${o.skipped.length > 3 ? ', …' : ''}`);
-  if (o.looked) markSuppressed(leg, args, o.results);
-  return { results: o.results };
+  for (const part of batches((targets || []).map(asArg))) {
+    // --disable-nosem (v1.32.0): a finding a `nosemgrep` comment covers is kept instead of dropped; which one
+    // it is, markSuppressed asks semgrep below, and collectSemgrep emits it as sast-suppressed.
+    const o = semgrepOutcome(run(BIN.semgrep, [...args, '--disable-nosem', ...part], { timeout: 420000 }));
+    if (!o.looked) couldNotLook(leg, `semgrep ${o.reason}`);
+    if (o.looked) markSuppressed(leg, args, o.results);
+    results.push(...o.results);
+    skipped.push(...o.skipped.map((p) => names.get(p) || p));
+  }
+  for (const r of results) if (r && names.has(r.path)) r.path = names.get(r.path);
+  if (skipped.length) infra.push(`${leg.name}: semgrep could not fully parse or finish ${skipped.length} file${skipped.length === 1 ? '' : 's'}, the rest were scanned — ${skipped.slice(0, 3).map((p) => safe(p, 80)).join(', ')}${skipped.length > 3 ? ', …' : ''}`);
+  return { results };
+}
+// A .ts copy of every file semgrep would skip for its extension (needsStaging), in a directory of this
+// run's: { targets, names }, `names` from a copy to its file. A tracked symlink is not followed. A rule's
+// `paths:` sees a copy's name and none of its directories, wherever it lies outside the checkout.
+function stage(files) {
+  const targets = [], names = new Map();
+  let dir = '', unread = 0;
+  files.filter((f) => needsStaging(f) && fs.existsSync(f)).forEach((f, i) => {
+    try {
+      if (!fs.lstatSync(f).isFile()) return;
+      const code = asTypeScript(f, fs.readFileSync(f, 'utf8'));
+      if (code.trim() === '') return;
+      if (!dir) {
+        dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'sb-stage-')));
+        process.on('exit', () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ } });
+      }
+      const copy = path.join(dir, String(i), `${path.basename(f)}.ts`);
+      fs.mkdirSync(path.dirname(copy));
+      fs.writeFileSync(copy, code);
+      targets.push(copy);
+      names.set(copy, f);
+    } catch { unread++; }
+  });
+  if (unread) for (const leg of [LEGS.community, LEGS.custom]) couldNotLook(leg, `${unread} .astro, .mts or .cts file(s) could not be read`);
+  return { targets, names };
+}
+// The `.` walk of a full scan leaves out what .semgrepignore names, or without one semgrep's own list
+// (its directories; selftest-semgrep.sh holds them to the pinned binary's). A copy is named outright, so
+// its file is held to the same here.
+const WALK_SKIPS = ['node_modules/', 'build/', 'dist/', 'vendor/', '.env/', '.venv/', '.tox/', '.npm/', '.yarn/', 'test/', 'tests/', 'testsuite/'];
+function walked(files) {
+  const rules = fs.existsSync('.semgrepignore') ? ['--exclude-from=.semgrepignore'] : WALK_SKIPS.map((d) => `--exclude=${d}`);
+  const r = run('git', ['ls-files', '-z', '-c', '-i', ...rules], { timeout: 30000 });
+  const skip = new Set(r.status === 0 ? r.stdout.split('\0') : []);
+  return files.filter((f) => !skip.has(f));
 }
 // `rule` names the rule in annotations. A registry id is a dotted namespace worth keeping whole; a
 // vendored rule's id arrives prefixed with its config's filesystem path (`home.runner.work.….rules.
@@ -176,7 +215,7 @@ const mentionsNosem = (p) => { try { return /nosem/i.test(fs.readFileSync(p, 'ut
 function markSuppressed(leg, args, results) {
   const files = [...new Set(results.map(resultPath).filter(Boolean))].filter(mentionsNosem);
   if (files.length === 0) return;
-  const o = semgrepOutcome(run(BIN.semgrep, [...args, ...files], { timeout: 420000 }));
+  const o = semgrepOutcome(run(BIN.semgrep, [...args, ...files.map(asArg)], { timeout: 420000 }));
   if (!o.looked) { couldNotLook(leg, `semgrep nosemgrep-control ${o.reason}`); return; }
   const unread = new Set(files.filter((f) => o.skipped.some((p) => path.normalize(String(p)) === f)));
   if (unread.size) couldNotLook(leg, `semgrep nosemgrep-control could not finish ${unread.size} file${unread.size === 1 ? '' : 's'} it had scanned — ${[...unread].slice(0, 3).map((p) => safe(p, 80)).join(', ')}${unread.size > 3 ? ', …' : ''}`);
@@ -195,8 +234,14 @@ const emit = (out, r, checkId) => out.push(isIgnored(r) ? suppressed(r, checkId)
 
 function collectSemgrep() {
   const out = [];
-  const sastTargets = DIFF ? byExt(CHANGED, ['.php', '.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.py', '.go', '.rb', '.java']) : ['.'];
-  const codeTargets = DIFF ? byExt(CHANGED, ['.php', '.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.astro']) : ['.'];
+  const CODE = ['.php', '.phtml', '.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs'];
+  // Both legs grade the copies (v1.34.0). The community leg blocks, so it was measured first: the 141
+  // .astro files with code of the five Astro callers raise nothing in it, nor in the custom packs.
+  const copies = stage(DIFF ? CHANGED || [] : walked(trackedFiles(LEGS.custom) || []));
+  const sastTargets = [...(DIFF ? byExt(CHANGED, [...CODE, '.py', '.go', '.rb', '.java']) : ['.']), ...copies.targets];
+  const codeTargets = [...(DIFF ? byExt(CHANGED, CODE) : ['.']), ...copies.targets];
+  const unread = unreadTypes(DIFF ? CHANGED : []);
+  if (unread) infra.push(`semgrep: changed files of a type no rule pack here reads, so not graded by them — ${unread}`);
   const ghaTargets = fs.existsSync('.github/workflows') ? ['.github/workflows'] : [];
   if (!have(BIN.semgrep)) {
     // Every leg that had something to grade could not look; one with nothing to grade missed nothing.
@@ -206,14 +251,17 @@ function collectSemgrep() {
     return out;
   }
   // T0 — community ERROR on the diff (or full tree). This IS today's block, preserved.
-  const community = semgrepRun(LEGS.community, [SEMGREP_CONFIG], sastTargets, { severity: (env.SAST_SEVERITY || 'ERROR').trim() });
+  const community = semgrepRun(LEGS.community, INPUTS.semgrepConfigs, sastTargets, { severities: INPUTS.severities, names: copies.names });
   for (const r of community.results) emit(out, r, 'sast-critical');
   // T1/T2 — vendored custom rules (php/ts), diff-scoped (diff: only when code files changed; full:
   // ['.']); emit by metadata.checkId.
-  const custom = semgrepRun(LEGS.custom, [path.join(RULES_DIR, 'wp-php.yaml'), path.join(RULES_DIR, 'astro-ts.yaml')], codeTargets);
+  const custom = semgrepRun(LEGS.custom, [path.join(RULES_DIR, 'wp-php.yaml'), path.join(RULES_DIR, 'astro-ts.yaml')], codeTargets, { names: copies.names });
+  const said = new Set();   // two rules may share an id: a line is one finding of it
   for (const r of custom.results) {
     const id = r.extra && r.extra.metadata && r.extra.metadata.checkId;
-    if (id) emit(out, r, id);
+    const key = [id, r.path, r.start && r.start.line, isIgnored(r)].join('\n');
+    if (id && !said.has(key)) emit(out, r, id);
+    said.add(key);
   }
   // GitHub Actions supply-chain — always over .github/workflows (small, high value).
   // The rule pack is static YAML and cannot know whose actions these are, so it flags the caller's
@@ -416,7 +464,8 @@ function collectGitleaks() {
   }
   if (past.size) infra.push(`gitleaks: its range listed ${past.size === 1 ? 'a commit' : `${past.size} commits`} the base already holds, as git does past a clock skew, so the ${pastFindings === 1 ? 'finding there is' : `${pastFindings} findings there are`} pre-existing: secrets-history, not secret-pattern`);
   // T2 — full-history baseline (WARN; never blocks). Dedup against the diff hits by file+rule.
-  if (ENABLE_HISTORY) {
+  // With no range the run above WAS the full history, and this one would repeat it to add nothing.
+  if (ENABLE_HISTORY && scoped) {
     const seen = new Set(diff.map((f) => `${f.File}:${f.RuleID}`));
     for (const f of gitleaksRun(LEGS.gitleaksHistory, ['--log-opts', GITLEAKS_ALL_HISTORY])) {
       const k = `${f.File}:${f.RuleID}`; if (seen.has(k)) continue; seen.add(k);
@@ -580,7 +629,7 @@ function walkRange(leg, walks, flags) {
 }
 function collectTrufflehog() {
   const out = [];
-  if (VERIFIED_SECRETS === 'off') { infra.push('verified-secrets:off — live-credential probe disabled (gitleaks pattern floor still blocks)'); return out; }
+  if (!VERIFIED_SECRETS) { infra.push('verified-secrets:off — live-credential probe disabled (gitleaks pattern floor still blocks)'); return out; }
   const scoped = DIFF && !!BASE;
   const leg = scoped ? LEGS.trufflehog : LEGS.trufflehogHistory;
   if (!have(BIN.trufflehog)) { couldNotLook(leg, 'trufflehog not installed — verified-secrets: off runs without it, on the gitleaks pattern floor'); return out; }
@@ -611,6 +660,7 @@ function collectTrufflehog() {
     if (!o.looked) couldNotLook(leg, `trufflehog ${o.reason}`, o.log);
     results = o.results;
   }
+  if (scoped) out.push(...ignoredByTag());
   const seen = new Set();
   for (const obj of results) {
     if (obj.Verified !== true) continue;
@@ -639,6 +689,22 @@ function collectTrufflehog() {
     });
   }
   return out;
+}
+
+// trufflehog drops a finding, verified or not, whose line holds `trufflehog:ignore` (its engine.go at
+// 3.95.6; no flag turns that off): the third waiver the scanned commit could write for itself, after
+// gitleaks:allow and nosemgrep. The probe cannot say what it dropped, so each line the range adds with
+// the tag is reported, a merge's own lines included, and no value is read. Asked of git's log directly:
+// -G prints only the files whose patch touches the tag, so the common range prints nothing.
+function ignoredByTag() {
+  const log = ['-c', 'core.quotePath=false', 'log', '-p', '-U0', '--text', '--no-color', '--no-ext-diff', '--no-textconv', '--format=commit %H', '-G', IGNORE_TAG];
+  let r = run('git', [...log, '--remerge-diff', `${BASE}..HEAD`], { timeout: 120000 });
+  if (r.status !== 0) r = run('git', [...log, `${BASE}..HEAD`], { timeout: 120000 });   // git before 2.35 has no --remerge-diff
+  if (r.status !== 0 || r.error || r.signal) { couldNotLook(LEGS.ignoreTag, `git log over ${safe(BASE, 60)}..HEAD failed, exit ${r.status}`); return []; }
+  return ignoreTagLines(r.stdout).filter((h) => baseHolds(h.commit) !== true).map((h) => ({
+    checkId: 'secret-suppressed', tool: 'trufflehog', rule: IGNORE_TAG, file: h.file, line: h.line, commit: h.commit, cwe: 'CWE-798',
+    msg: `${IGNORE_TAG} on this line hides a live key there from the verified probe${shortSha(h.commit) ? ` in commit ${shortSha(h.commit)}` : ''} — a waiver the range adds is a finding, not a silence`,
+  }));
 }
 
 // ---------- what a merge commit adds (v1.20.0) ----------
@@ -740,7 +806,9 @@ const ownChanges = (merge) => ` in merge ${shortSha(merge)}'s own changes`;
 // ---------- osv-scanner (dependency / SCA) ----------
 // osv-scanner v2 emits results[].packages[].groups[] with a computed numeric `max_severity`
 // (CVSS, e.g. "9.2") — one group per vuln/alias cluster. Tier by that score; never block (WARN).
-function scaCheckId(score) {
+function scaCheckId(score, ids = []) {
+  // A MAL- advisory says the package itself is malware. It carries no CVSS, which would read as "high".
+  if (ids.some((id) => /^MAL-/i.test(String(id)))) return 'sca-critical';
   if (score >= 9.0) return 'sca-critical';
   if (score >= 7.0) return 'sca-high';
   if (score >= 4.0) return 'sca-moderate';
@@ -779,7 +847,7 @@ function collectOsv() {
       for (const g of (pkg.groups || [])) {
         const score = parseFloat(g.max_severity || '0') || 0;
         const ids = (g.ids || []).slice(0, 3).join(', ');
-        out.push({ checkId: scaCheckId(score), tool: 'osv-scanner', rule: ids, file, source: src, line: 0, msg: `${name}@${ver} — ${ids}${score ? ` (CVSS ${score})` : ' (no CVSS)'} — present-in-tree, reachability unknown`, cwe: 'CWE-1395' });
+        out.push({ checkId: scaCheckId(score, [...(g.ids || []), ...(g.aliases || [])]), tool: 'osv-scanner', rule: ids, file, source: src, line: 0, msg: `${name}@${ver} — ${ids}${score ? ` (CVSS ${score})` : ' (no CVSS)'} — present-in-tree, reachability unknown`, cwe: 'CWE-1395' });
       }
     }
   }
@@ -789,17 +857,11 @@ function collectOsv() {
 // ---------- hadolint (Dockerfile lint — conditional) ----------
 function collectHadolint() {
   const out = [];
-  const dfChanged = DIFF ? (CHANGED || []).filter((f) => /(^|\/)Dockerfile(\.|$)|\.dockerfile$/i.test(f) && fs.existsSync(f)) : [];
-  let targets = dfChanged;
-  if (!DIFF) {
-    const ls = run('git', ['ls-files', '-z'], { timeout: 30000 });
-    if (ls.status !== 0 || ls.error) { couldNotLook(LEGS.hadolint, `git ls-files failed, exit ${ls.status} — no Dockerfile was listed`); return out; }
-    targets = ls.stdout.split('\0').filter((f) => /(^|\/)Dockerfile(\.|$)/i.test(f) && fs.existsSync(f)).slice(0, 20);
-  }
+  const targets = ((DIFF ? CHANGED : trackedFiles(LEGS.hadolint)) || []).filter((f) => isDockerfile(f) && fs.existsSync(f));
   if (targets.length === 0) return out;
   if (!have(BIN.hadolint)) { couldNotLook(LEGS.hadolint, 'hadolint not installed, with a Dockerfile in scope'); return out; }
   for (const df of targets) {
-    const o = hadolintOutcome(run(BIN.hadolint, ['--format', 'json', df], { timeout: 60000 }));
+    const o = hadolintOutcome(run(BIN.hadolint, ['--format', 'json', asArg(df)], { timeout: 60000 }));
     if (!o.looked) couldNotLook(LEGS.hadolint, `hadolint ${o.reason} on ${safe(df, 80)}`);
     for (const h of o.results) if (h.level === 'error' || h.level === 'warning') out.push({ checkId: 'dockerfile-lint', tool: 'hadolint', rule: h.code || '', file: df, line: h.line || 0, msg: `${h.code}: ${h.message}`, cwe: 'CWE-1395' });
   }
@@ -850,12 +912,12 @@ const trackedFiles = (leg) => {
   if (ls.status !== 0 || ls.error) { couldNotLook(leg, `git ls-files failed, exit ${ls.status} — nothing was listed to grade`); return null; }
   return ls.stdout.split('\0').filter(Boolean);
 };
-// A tracked regular file under 2 MB as a Buffer; null for anything else. `seen` counts the files it refused.
-const readTracked = (file, seen) => {
+// A tracked regular file under `max` as a Buffer; null for anything else. `seen` counts the files it refused.
+const readTracked = (file, seen, max = 2 * 1024 * 1024) => {
   try {
     const st = fs.lstatSync(file);
     if (!st.isFile()) return null;
-    if (st.size > 2 * 1024 * 1024) { seen.big++; return null; }
+    if (st.size > max) { seen.big++; return null; }
     return fs.readFileSync(file);
   } catch { seen.unread++; return null; }
 };
@@ -887,7 +949,8 @@ function collectVendorPins() {
     const src = readTracked(file, seen);
     if (src != null) for (const f of findCdnPins(src.toString('utf8'), deps)) out.push({ ...f, file });
   }
-  out.push(...findVendoredDrift(deps, tracked, (f) => readTracked(f, seen)));
+  // A hash has no use for the cap a text search needs: a vendored bundle over 2 MB is hashed whole.
+  out.push(...findVendoredDrift(deps, tracked, (f) => readTracked(f, seen, Infinity)));
   if (seen.big || seen.unread) infra.push(`vendor-pin: ${seen.big + seen.unread} file(s) not graded, over 2 MB or unreadable`);
   return out;
 }
@@ -960,13 +1023,15 @@ function collectRestGateCase() {
 }
 
 // ---------- scan-config-changed: a scanner's own configuration, changed in the range (v1.32.0) ----------
-// A diff that adds or edits a `.gitleaks.toml`, `.gitleaksignore`, `.semgrepignore` or `osv-scanner.toml`
-// is changing what the scanners may say about it. gitleaks no longer reads the range's two (gitleaksRun);
-// semgrep and osv-scanner still read theirs from the checkout. Each such file is one WARN naming it, so a
+// A diff that adds or edits a `.gitleaks.toml`, `.gitleaksignore`, `.semgrepignore`, `osv-scanner.toml` or
+// `.hadolint.yaml` is changing what the scanners may say about it. gitleaks no longer reads the range's two
+// (gitleaksRun); osv-scanner and hadolint read theirs from the checkout. semgrep reads `.semgrepignore` only
+// where it walks a directory, so not in diff scope: each changed file is named, and a named file is scanned
+// whatever that file says, over 1 MB too (measured on 1.178.0). Each such file is one WARN naming it, so a
 // suppression is reviewed as one, and a caller promotes the id to refuse one outright. Diff scope only: a
 // full scan has no range. A deleted file is not listed (the changed-file list excludes deletions): fewer
 // suppressions, not more.
-const SCAN_CONFIG = new Set(['.gitleaks.toml', '.gitleaksignore', '.semgrepignore', 'osv-scanner.toml']);
+const SCAN_CONFIG = new Set(['.gitleaks.toml', '.gitleaksignore', '.semgrepignore', 'osv-scanner.toml', '.hadolint.yaml', '.hadolint.yml']);
 function collectScanConfig() {
   const out = [];
   if (!DIFF) return out;
@@ -1005,7 +1070,7 @@ function flush() {
     [collectSemgrep, [LEGS.community, LEGS.custom, LEGS.gha]],
     [collectGitleaks, [LEGS.gitleaks, ...(ENABLE_HISTORY ? [LEGS.gitleaksHistory] : [])]],
     [collectScanConfig, [LEGS.scanConfig]],
-    [collectTrufflehog, VERIFIED_SECRETS === 'off' ? [] : [DIFF && BASE ? LEGS.trufflehog : LEGS.trufflehogHistory]],
+    [collectTrufflehog, !VERIFIED_SECRETS ? [] : [DIFF && BASE ? LEGS.trufflehog : LEGS.trufflehogHistory]],
     [collectOsv, ENABLE_SCA ? [LEGS.osv] : []],
     [collectHadolint, [LEGS.hadolint]],
     [collectArgvSecret, [LEGS.argvSecret]],

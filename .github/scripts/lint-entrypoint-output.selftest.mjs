@@ -200,6 +200,20 @@ check('LIVE — a benign top-level IIFE that cannot exit is still a terminator (
   count('const v = (() => 1)();', GUARD) === 1,
   '(hoisting is free, so the rule does not try to prove the IIFE exits)');
 
+// v1.34.0: a main that is declared and then called, not wrapped in an IIFE, ran unseen.
+check('DEAD — a guard below `main();`, where main() ends in process.exit',
+  count('function main() {', '  process.exit(0);', '}', 'main();', GUARD) === 1);
+check('DEAD — below `await main();` of an async arrow',
+  count('const main = async () => {', '  await go();', '  process.exit(0);', '};', 'await main();', GUARD) === 1);
+check('DEAD — below a call that reaches the exit through another function',
+  count('function finish(c) { process.exit(c); }', 'async function main() { finish(0); }', 'main();', GUARD) === 1);
+check('LIVE — the same guard above the call',
+  count('function main() { process.exit(0); }', GUARD, 'main();') === 0);
+check('LIVE — a call of a function that never exits, and a declared main that is only named, not called',
+  count('function setUp() { return 1; }', 'setUp();', 'function main() { process.exit(0); }', 'const run = main;', GUARD, 'run();') === 0);
+check('LIVE — a method that shares the name is another function',
+  count('function main() { process.exit(0); }', 'app.main();', GUARD, 'main();') === 0);
+
 check('scoped to top level — a guard registered inside a function is not flagged',
   count(IIFE_BODY, 'function arm() {', `  ${GUARD}`, '}') === 0);
 check('non-crash process.on events are out of scope',
@@ -271,6 +285,14 @@ check('.mjs with unhandledRejection only is guarded',
   !missing('a/scripts/x.mjs', src("process.on('unhandledRejection', (e) => {});")));
 check('.mjs with NO guard is a finding',
   missing('a/scripts/x.mjs', src('const x = 1;', 'process.exit(0);')));
+
+check('.mjs whose only guard is commented out is a finding, in either shape',
+  missing('a/scripts/x.mjs', src("// process.on('uncaughtException', (e) => {});", 'process.exit(0);'))
+  && missing('a/scripts/x.mjs', src('/* (async () => { await go(); })().catch((e) => {}); */', 'process.exit(0);')));
+check('.mjs that only spells the guard in a string is a finding',
+  missing('a/scripts/x.mjs', src('const hint = "process.on(\'uncaughtException\', f)";', 'process.exit(0);')));
+check('.mjs guarded for both events by one registration loop shape is still read',
+  !missing('a/scripts/x.mjs', src('process.on(', "  'uncaughtException',", '  (e) => {},', ');')));
 
 // --- Python: the guard must wrap the main invocation, not merely exist.
 check('.py with try/except under `if __name__` is guarded',
